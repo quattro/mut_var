@@ -401,3 +401,31 @@ def test_filtering_recovers_relative_likelihoods_across_blocks(monkeypatch):
     expected = np.exp(0.5 * beta**2 * (1 - 1 / 1.01)) / np.sqrt(1.01)
     np.testing.assert_allclose(retained[:, 1] / retained[:, 0], expected, rtol=1e-11)
     np.testing.assert_array_equal(full.max(axis=1), np.ones_like(beta))
+
+
+@pytest.mark.parametrize("constrain_spike", [False, True])
+@pytest.mark.parametrize("gap", [1, 2])
+def test_ordered_refit_preserves_enrichment_across_zero_signals(constrain_spike, gap):
+    baseline = np.r_[0.3, 0.4, np.zeros(gap), 0.3]
+    params = mixture_fit_module.Params(pi=baseline, mu_k=np.zeros(gap + 2), var_k=np.arange(1.0, gap + 3))
+    # Only the last column improves the likelihood, so its enrichment must
+    # match the preceding positive signal's at the constrained optimum.
+    likelihood = np.full((100, len(baseline)), 0.01)
+    likelihood[:, -1] = 1.0
+    fit = fit_refit_step(likelihood, params, InferenceConfig(len(baseline), constrain_spike=constrain_spike))
+    assert fit.ok
+    expected = baseline.copy()
+    if not constrain_spike:
+        expected[0] = 0
+        expected /= expected.sum()
+    np.testing.assert_allclose(fit.value.pi, expected, atol=1e-9)
+
+
+def test_spike_ordering_skips_leading_zero_signals():
+    baseline = np.array([0.3, 0.0, 0.4, 0.3])
+    candidate = np.array([0.3, 0.0, 0.7, 0.0])
+    # The spike floor holds, but the first positive signal gains relative to the spike.
+    constrained = mixsqp_module.build_constraints_matrix(baseline, constrain_spike=True)
+    assert np.max(constrained @ candidate) > 1e-8
+    free = mixsqp_module.build_constraints_matrix(baseline)
+    assert np.max(free @ candidate) <= 1e-12

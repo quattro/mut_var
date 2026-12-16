@@ -304,11 +304,10 @@ def build_constraints_matrix(baseline: np.ndarray, *, constrain_spike: bool = Fa
 
     **Returns:**
 
-    - ``A``: Constraint matrix; ``A pi <= 0`` encodes adjacent-pair ordering.
-      When `constrain_spike` is true, it also encodes the null-weight floor and
-      adjacent ordering between the spike and first signal component.
-      Zero-weight signal components are fixed at zero, including consecutive
-      zeros whose adjacent cross-product constraints would otherwise vanish.
+    - ``A``: Constraint matrix for $A\pi \leq 0$. Enrichment is nonincreasing
+      across successive positive-weight signals. Zero-weight signals stay zero.
+      With `constrain_spike`, the spike also has a floor and participates in
+      the ordering when its baseline weight is positive.
 
     When `constrain_spike` is true, row 0 encodes the null-weight floor:
 
@@ -318,23 +317,19 @@ def build_constraints_matrix(baseline: np.ndarray, *, constrain_spike: bool = Fa
 
     $$(b_0 - 1)\pi_0 + b_0 \sum_{j>0}\pi_j \leq 0.$$
 
-    The remaining rows encode, for each adjacent pair of constrained components ``i`` and
-    ``i+1``:
+    For successive positive baseline weights at indices $i < j$, the ordering row encodes
 
-    $$-b_{i+1} \pi_i + b_i \pi_{i+1} \leq 0
-    \implies \frac{\pi_{i+1}}{b_{i+1}} \leq \frac{\pi_i}{b_i}$$
-
-    where ``b`` is the normalised baseline proportion vector. This enforces
-    nonincreasing enrichment ``\pi_i / b_i`` across constrained component
-    indices, with spike constraints included only when requested.
+    $$-b_j \pi_i + b_i \pi_j \leq 0
+    \implies \frac{\pi_j}{b_j} \leq \frac{\pi_i}{b_i}.$$
     """
     b = np.asarray(baseline, dtype=float)
     m = len(b)
     s = b.sum()
     b = b / s if s > 0 else np.ones(m) / m
 
-    start_pair = 0 if constrain_spike else 1
-    n_pair_rows = max((m - 1) - start_pair, 0)
+    start = 0 if constrain_spike else 1
+    positive = np.flatnonzero(b[start:] > 0.0) + start
+    n_pair_rows = max(len(positive) - 1, 0)
     zero_signals = np.flatnonzero(b[1:] == 0.0) + 1
     n_rows = n_pair_rows + (1 if constrain_spike else 0) + len(zero_signals)
     A = np.zeros((n_rows, m))
@@ -345,13 +340,11 @@ def build_constraints_matrix(baseline: np.ndarray, *, constrain_spike: bool = Fa
         A[0, 0] = b0 - 1.0
         offset = 1
 
-    for row, i in enumerate(range(start_pair, m - 1), start=offset):
-        # Constrain the cross-ratio of adjacent components i and i+1.
-        A[row, i] = -b[i + 1]
-        A[row, i + 1] = b[i]
-    # Cross-products alone lose support information when both adjacent
-    # baseline weights are zero. Preserve every zero signal explicitly;
-    # the spike remains free to increase from zero.
+    # A zero denominator makes an adjacent cross-product vacuous. Link
+    # the positive weights on either side and fix zero signals separately.
+    for row, (i, j) in enumerate(zip(positive, positive[1:]), start=offset):
+        A[row, i] = -b[j]
+        A[row, j] = b[i]
     for row, i in enumerate(zero_signals, start=offset + n_pair_rows):
         A[row, i] = 1.0
     return A
