@@ -7,10 +7,11 @@ import sys
 
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any, cast, Sequence, TextIO
+from typing import Any, cast, get_args, Sequence, TextIO
 
 import polars as pl
 
+from mut_var.numerics import CurveMethod, JointCurveMethod
 from mut_var.pipelines import (
     run_curve_pipeline,
     run_inference_pipeline,
@@ -165,9 +166,14 @@ def _build_curve_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser])
     curve_group.add_argument(
         "--method",
         type=str,
-        choices=("sigmoid", "isotonic", "mono_spline", "invlog_linear", "invlog_logit", "invlog_sigmoid"),
+        choices=get_args(CurveMethod) + get_args(JointCurveMethod),
         default="sigmoid",
         help="Curve fitting method.",
+    )
+    curve_group.add_argument(
+        "--fix-singletons",
+        action="store_true",
+        help="For joint curves, fix each component with one positive observation to that mutation share.",
     )
     curve_group.add_argument(
         "--fit-only",
@@ -413,6 +419,7 @@ def run_curve_cli_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
         fit_df = run_curve_pipeline(
             args.data,
             generate_plots=not args.fit_only,
+            fix_singletons=args.fix_singletons,
             method=args.method,
             log=log,
         )

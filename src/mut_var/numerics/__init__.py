@@ -5,6 +5,7 @@ from .curve_fit import (
     evaluate_curve_fit,
     fit_curve_model,
 )
+from .joint_curve import evaluate_joint_curve_fit, fit_joint_curve_model, JointCurveFitResult, JointCurveMethod
 from .mixture_fit import (
     fit_baseline,
     fit_refit_step,
@@ -15,6 +16,10 @@ from .mixture_fit import (
 from .simulate import simulate_mixture_data, SimulationArrays
 
 __all__ = [
+    "JointCurveFitResult",
+    "JointCurveMethod",
+    "fit_joint_curve_model",
+    "evaluate_joint_curve_fit",
     "FitState",
     "Params",
     "CurveFitResult",

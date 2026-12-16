@@ -48,9 +48,29 @@ Logging:
 
 - `data` input TSV from `mutvar infer`
 - `-o, --output` output TSV path (defaults to stdout)
-- `--method`: `sigmoid` (default), `isotonic`, `mono_spline`, `invlog_linear`,
+- Independent `--method` choices include `sigmoid` (default), `isotonic`, `mono_spline`, `invlog_linear`,
   `invlog_logit`, or `invlog_sigmoid`
+- Joint `--method` choices are `constant_size_cutoff`, `constant_size_smooth`,
+  `growth_cutoff`, `growth_smooth`, and `varying_spectrum`.
 - `--fit-only` skips PNG generation
+- `--fix-singletons` fixes a component's mutation share to its sole positive
+  observation in joint fits. By default all shares are estimated.
+
+Joint curves require a complete grid of MAF thresholds and variances with
+proportions summing to one at every threshold. Cutoff models drop components
+at the drift barrier. Smooth models allow a tail above the barrier.
+
+```bash
+mutvar curve results.tsv --method growth_smooth --fit-only
+```
+
+Joint output includes `mutation_proportion` at zero MAF and scaled `selection`
+for each variance. For `growth_smooth`, selection is relative to the minimum.
+The `varying_spectrum` fit reports a shared `transition_maf` with blank `var0`.
+
+!!! warning
+    Sparse observations or fitted parameters at search bounds can make the
+    extrapolation unreliable even when observed proportions fit well.
 
 ## `simulate` Options
 

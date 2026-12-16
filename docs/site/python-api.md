@@ -54,6 +54,16 @@ Shared fit-state preparation:
 
 -----
 
+Joint curves use a matrix of component proportions with one row per MAF threshold.
+
+::: mut_var.numerics.fit_joint_curve_model
+
+-----
+
+::: mut_var.numerics.evaluate_joint_curve_fit
+
+-----
+
 Simulation numerics:
 
 ::: mut_var.numerics.simulate_mixture_data

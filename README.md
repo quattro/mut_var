@@ -68,7 +68,7 @@ Canonical simulation pipeline:
 
 Canonical curve pipeline:
 
-- CLI: `mutvar curve <mutvar-output.tsv> [--method sigmoid|isotonic|mono_spline|invlog_linear|invlog_logit|invlog_sigmoid] [--fit-only]`
+- CLI: `mutvar curve <mutvar-output.tsv> [--method METHOD] [--fix-singletons] [--fit-only]`
 - API: `mut_var.run_curve_pipeline(input_path, generate_plots=..., method=...)` -> method-neutral parameter `polars.DataFrame`
 
 Python inference example:
@@ -206,6 +206,8 @@ Canonical numerics entrypoints live under `mut_var.numerics`:
 - `mut_var.numerics.fit_refit_step`
 - `mut_var.numerics.fit_curve_model`
 - `mut_var.numerics.evaluate_curve_fit`
+- `mut_var.numerics.fit_joint_curve_model`
+- `mut_var.numerics.evaluate_joint_curve_fit`
 - `mut_var.numerics.simulate_mixture_data`
 
 Pipeline APIs return dataframe outputs (or dataframe artifact containers for simulation) for downstream consumption and file IO.
@@ -249,7 +251,7 @@ Curve fitting is split into:
 - Pure numerics: `mut_var.numerics.fit_curve_model` + `mut_var.numerics.evaluate_curve_fit`
 - Optional plotting adapter: `mut_var.plotting.curve_plots`
 - Orchestration pipeline: `mut_var.run_curve_pipeline`
-- Method selection: `sigmoid` (default), `isotonic`, `mono_spline`, `invlog_linear`, `invlog_logit`, or `invlog_sigmoid`
+- Independent methods: `sigmoid` (default), `isotonic`, `mono_spline`, `invlog_linear`, `invlog_logit`, or `invlog_sigmoid`
 
 Behavior guarantees:
 
@@ -292,6 +294,52 @@ may not identify all four parameters, even when predictions fit well.
 
 ```bash
 mutvar curve results.tsv --method invlog_sigmoid --fit-only
+```
+
+### Joint drift-barrier curves
+
+Fit all variance components together with one multinomial cross-entropy term per MAF
+threshold. For threshold $t$, mutation share $p_k$ and scaled selection $S_k$, each
+prediction is $p_k w(S_k t) / \sum_j p_j w(S_j t)$. At zero the prediction is $p_k$.
+
+| Method | Population model | Weight for $x=S_k t$ |
+| --- | --- | --- |
+| `constant_size_cutoff` | Constant size | $\max(-\log x,0)$ |
+| `constant_size_smooth` | Constant size | $\log(1+1/x)$ |
+| `growth_cutoff` | Exponential growth | $\max(1-x,0)$ |
+| `growth_smooth` | Exponential growth | $\exp(-x)$ |
+| `varying_spectrum` | Growth at rare frequencies, approaching constant size at common frequencies | $[1-(1-e^{-x})^{\alpha}]/\alpha$, with $\alpha=t_c/(t_c+t)$ |
+
+```bash
+mutvar curve results.tsv --method varying_spectrum --fix-singletons --fit-only
+```
+
+Supply one row per MAF and variance pair. Each threshold needs proportions summing to
+one within $10^{-8}$, with at least two thresholds, two components and at least one
+positive observation per component. Hard cutoffs give exact zeros. Evaluation fails
+if every component with positive mutation share is beyond its cutoff.
+
+Output includes `mutation_proportion` and `selection` for each variance. For
+`growth_smooth`, the minimum selection is set to zero because only differences
+are identifiable. For `varying_spectrum`, one additional row with empty `var0`
+reports the shared `transition_maf` ($t_c$).
+
+The optimizer uses three deterministic starts. It searches selection from $10^{-10}$
+to $10^4 / t_{\min}$ for the smallest positive threshold, restricting hard barriers
+to preserve every positive observation. The transition range is $[10^{-12},1]$.
+Check warnings about fitted bounds or sparse observations before interpreting
+extrapolations. Similar fits can give very different mutation shares.
+`--fix-singletons` (Python `fix_singletons=True`) fixes each share with only one
+positive observation to that value and still fits its selection. This is an
+explicit modeling assumption. Compare with the default free fit.
+
+```python
+from mut_var.numerics import fit_joint_curve_model, evaluate_joint_curve_fit
+
+# Each row of proportions corresponds to one threshold, each column to one component.
+solution = fit_joint_curve_model(maf, proportions, method="growth_smooth")
+if solution.ok:
+    predictions = evaluate_joint_curve_fit(solution.value, [0.0, 0.001])
 ```
 
 ## Performance Profiling Status

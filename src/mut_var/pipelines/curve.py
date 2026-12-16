@@ -4,12 +4,13 @@ from __future__ import annotations
 import logging
 
 from pathlib import Path
-from typing import get_args
+from typing import cast, get_args
 
 import numpy as np
 import polars as pl
 
 from mut_var.numerics.curve_fit import CurveFitResult, CurveMethod, evaluate_curve_fit, fit_curve_model
+from mut_var.numerics.joint_curve import evaluate_joint_curve_fit, fit_joint_curve_model, JointCurveMethod
 from mut_var.types import RESULTS, Solution
 
 
@@ -95,20 +96,83 @@ def _reason_from_solution(solution: Solution, var0: float) -> str:
     return f"curve fit failed with status '{solution.result.value}' at var0={var0}."
 
 
+def _run_joint_curve(
+    df: pl.DataFrame,
+    input_path: str,
+    method: JointCurveMethod,
+    fix_singletons: bool,
+    generate_plots: bool,
+    log: logging.Logger,
+) -> pl.DataFrame:
+    grid = df.sort(["maf", "var0"])
+    maf = grid["maf"].unique(maintain_order=True).to_numpy()
+    variances = grid["var0"].unique(maintain_order=True).to_numpy()
+    if not grid.height or grid.height != len(maf) * len(variances) or grid.select("maf", "var0").is_duplicated().any():
+        raise ValueError("joint curves require exactly one observation per MAF and variance pair")
+    values = grid["value"].to_numpy().reshape(len(maf), len(variances))
+    log.info("curve pipeline: fitting joint model across %d components", len(variances))
+    sol = fit_joint_curve_model(maf, values, method=method, fix_singletons=fix_singletons)
+    stats = sol.stats or {}
+    if sol.result in (RESULTS.invalid_input, RESULTS.empty_subset):
+        raise ValueError(stats.get("reason", "invalid joint curve data"))
+    if sol.result == RESULTS.max_steps_reached:
+        log.warning("joint fit reached iteration limit, using last finite iterate")
+    elif not sol.ok:
+        raise RuntimeError(stats.get("reason", "joint curve fit failed"))
+    if stats.get("at_bound"):
+        log.warning("joint fit reached a parameter bound, extrapolated proportions may be unreliable")
+    sparse = variances[(values > 0).sum(axis=0) == 1]
+    if sparse.size:
+        log.warning(
+            "One positive observation at var0=%s. Mutation shares %s.",
+            sparse,
+            "fixed" if fix_singletons else "freely estimated",
+        )
+    fit = sol.value
+    rows: list[tuple[float | None, str, str, float]] = [
+        (float(v), method, name, float(param))
+        for v, p, s in zip(variances, fit.mutation_proportion, fit.selection)
+        for name, param in (("mutation_proportion", p), ("selection", s))
+    ]
+    if fit.transition_maf is not None:
+        rows.append((None, method, "transition_maf", fit.transition_maf))
+    if generate_plots:
+        from mut_var.plotting.curve_plots import render_curve_plot
+
+        positive = maf[maf > 0]
+        space = np.geomspace(positive.min(), positive.max(), 200)
+        predictions = evaluate_joint_curve_fit(fit, space)
+        for j, v in enumerate(variances):
+            render_curve_plot(
+                maf=maf,
+                value=values[:, j],
+                maf_space=space,
+                fitted_values=predictions[:, j],
+                title=f"{method} | var_{j} = {v:.6g}",
+                output_path=Path(f"{input_path}_{method}_var_{j}.png"),
+            )
+    log.info("curve pipeline: preparing joint parameters")
+    return pl.DataFrame(rows, schema=["var0", "method", "param_name", "param_value"], orient="row")
+
+
 def run_curve_pipeline(
     input_path: str,
     *,
     generate_plots: bool,
-    method: CurveMethod = "sigmoid",
+    method: CurveMethod | JointCurveMethod = "sigmoid",
+    fix_singletons: bool = False,
     log: logging.Logger | None = None,
 ) -> pl.DataFrame:
-    r"""Run curve fitting for each `var0` group from tabular input.
+    r"""Fit component curves independently or jointly from tabular input.
 
     **Arguments:**
 
     - `input_path`: Tab-delimited input path with `maf`, `value`, and `var0` columns.
     - `generate_plots`: When `True`, render one PNG per `var0` group.
-    - `method`: `sigmoid`, `isotonic`, `mono_spline`, `invlog_linear`, `invlog_logit`,
+    - `fix_singletons`: For joint fits, fix mutation shares with one positive observation to its value.
+    - Joint methods `constant_size_cutoff`, `constant_size_smooth`, `growth_cutoff`, `growth_smooth`,
+      and `varying_spectrum` require a complete grid of proportions normalized per MAF.
+    - `method` (independent): `sigmoid`, `isotonic`, `mono_spline`, `invlog_linear`, `invlog_logit`,
       or `invlog_sigmoid`.
       Two-parameter inverse-log methods fit each component independently and report `a`, `b`;
       zero-frequency limits are `a` (linear) or `expit(a)` (logit), without renormalization.
@@ -128,8 +192,10 @@ def run_curve_pipeline(
       `var0`, and values in $[0,1]$ except for `invlog_linear`.
     - `RuntimeError`: Non-recoverable fitting failure.
     """
-    if method not in get_args(CurveMethod):
+    if method not in get_args(CurveMethod) + get_args(JointCurveMethod):
         raise ValueError(f"unknown curve method: {method!r}")
+    if not isinstance(fix_singletons, bool) or (fix_singletons and method not in get_args(JointCurveMethod)):
+        raise ValueError("fix_singletons is a boolean option for joint curves only")
     workflow_log = logging.getLogger(__name__) if log is None else log
 
     workflow_log.info("curve pipeline: loading input data from '%s'", input_path)
@@ -166,6 +232,10 @@ def run_curve_pipeline(
     parameter_rows: list[dict[str, str | float]] = []
 
     workflow_log.info("curve pipeline: starting curve fitting")
+    if method in get_args(JointCurveMethod):
+        return _run_joint_curve(
+            df, input_path, cast(JointCurveMethod, method), fix_singletons, generate_plots, workflow_log
+        )
     grouped = df.sort(["var0", "maf"]).group_by("var0", maintain_order=True)
     for component_idx, (variance, df_sub) in enumerate(grouped):
         var0 = _to_scalar_var(variance)
@@ -174,7 +244,7 @@ def run_curve_pipeline(
         maf = np.asarray(df_sub["maf"].to_numpy(), dtype=float)
         value = np.asarray(df_sub["value"].to_numpy(), dtype=float)
 
-        fit_solution = fit_curve_model(maf, value, method=method)
+        fit_solution = fit_curve_model(maf, value, method=cast(CurveMethod, method))
         fit_stats = dict(fit_solution.stats or {})
         if fit_solution.result not in (RESULTS.successful, RESULTS.max_steps_reached):
             reason = _reason_from_solution(fit_solution, var0)
