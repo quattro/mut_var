@@ -44,31 +44,49 @@ def _inference_config_error(config: InferenceConfig) -> str | None:
     return None
 
 
+_BLOCK_ROWS = 65536
+
+
 def _build_likelihood_matrix(
     beta_hat: np.ndarray,
     s2: np.ndarray,
     mu_k: np.ndarray,
     var_k: np.ndarray,
 ) -> np.ndarray:
-    r"""Build ``(n, K)`` likelihood matrix for fixed mixture components.
+    """Return relative normal densities with a unit maximum in each observation."""
+    likelihood = np.empty((len(beta_hat), len(var_k) + 1), dtype=float)
+    # Reuse the output buffer for log densities. Subtracting a common log
+    # density per observation changes the objective only by a constant.
+    for start in range(0, len(beta_hat), _BLOCK_ROWS):
+        rows = slice(start, start + _BLOCK_ROWS)
+        block = likelihood[rows]
+        block[:, 0] = scipy_norm.logpdf(beta_hat[rows], scale=np.sqrt(s2[rows]))
+        for k, (mean, variance) in enumerate(zip(mu_k, var_k), start=1):
+            block[:, k] = scipy_norm.logpdf(beta_hat[rows], loc=mean, scale=np.sqrt(s2[rows] + variance))
+        with np.errstate(invalid="ignore", under="ignore"):
+            block -= block.max(axis=1, keepdims=True)
+            np.exp(block, out=block)
+    return likelihood
 
-    Column 0 is the point-mass-at-zero component (normal with variance ``s2``);
-    columns ``1..K-1`` cover the continuous components with mean ``mu_k[k-1]``
-    and total variance ``s2 + var_k[k-1]``. Sampling variance ``s2`` is folded
-    into every component so the likelihood is expressed directly in the
-    observed ``beta_hat`` space.
-    """
-    n = len(beta_hat)
-    K = len(var_k) + 1
-    L = np.empty((n, K), dtype=float)
-    L[:, 0] = scipy_norm.pdf(beta_hat, loc=0.0, scale=np.sqrt(s2))
-    for k in range(1, K):
-        L[:, k] = scipy_norm.pdf(
-            beta_hat,
-            loc=float(mu_k[k - 1]),
-            scale=np.sqrt(s2 + var_k[k - 1]),
-        )
-    return L
+
+def _filtered_likelihood_matrix(
+    likelihood: np.ndarray, keep: np.ndarray, params: Params, beta_hat: np.ndarray, s2: np.ndarray
+) -> np.ndarray:
+    """Restore relative support when filtering drops the dominant component."""
+    if keep.all():
+        return likelihood
+    retained = likelihood[:, keep]
+    for start in range(0, len(beta_hat), _BLOCK_ROWS):
+        rows = slice(start, start + _BLOCK_ROWS)
+        # A subnormal maximum can lose relative precision even before all
+        # retained densities round to zero. Recenter those rows in log space.
+        affected = np.flatnonzero(retained[rows].max(axis=1) < np.finfo(float).tiny) + start
+        if affected.size:
+            restored = _build_likelihood_matrix(beta_hat[affected], s2[affected], params.mu_k, params.var_k)
+            if not np.isfinite(restored).all():
+                raise RuntimeError("filtered likelihood matrix contains non-finite values")
+            retained[affected] = restored
+    return retained
 
 
 def _augment_with_prior(L: np.ndarray, prior: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -93,18 +111,6 @@ def _augment_with_prior(L: np.ndarray, prior: np.ndarray) -> tuple[np.ndarray, n
     aug_rows = np.eye(K, dtype=float)[keep]
     aug_w = weights[keep]
     return np.vstack([L, aug_rows]), np.concatenate([data_w, aug_w])
-
-
-def _floor_zero_rows(L: np.ndarray) -> np.ndarray:
-    # Rows where every component has likelihood zero would make log(Lx) = -inf
-    # anywhere in the simplex. Floor them so those observations contribute a
-    # negligible-but-finite term to the objective.
-    row_sums = L.sum(axis=1)
-    zero_rows = row_sums == 0.0
-    if zero_rows.any():
-        L = L.copy()
-        L[zero_rows, :] = np.finfo(float).tiny
-    return L
 
 
 def _validate_array_inputs(beta_hat: Any, s2: Any) -> Solution:
@@ -190,7 +196,7 @@ def prepare_fit_state(
 
     **Returns:**
 
-    - `Solution` whose `value` is a `FitState` on success.
+    - `Solution` whose `value` is a `FitState` on success. Likelihoods are relative to each row maximum.
 
     **Failure Modes:**
 
@@ -224,7 +230,6 @@ def prepare_fit_state(
             result=RESULTS.nonfinite_objective,
             stats={"reason": "likelihood matrix contains non-finite values"},
         )
-    L = _floor_zero_rows(L)
 
     return Solution(
         value=FitState(likelihood_matrix=L, initial_params=params),
@@ -258,7 +263,7 @@ def fit_baseline(
     **Failure Modes:**
 
     - Returns `RESULTS.invalid_input` for invalid inference configuration.
-    - Returns `RESULTS.nonfinite_objective` when mix-SQP fails.
+    - Returns `RESULTS.nonfinite_objective` when mix-SQP fails or returns a non-finite objective.
     """
     config_error = _inference_config_error(config)
     if config_error is not None:
@@ -284,6 +289,8 @@ def fit_baseline(
             stats={"reason": f"mix-SQP failed: {exc}"},
         )
 
+    if not np.isfinite(info["objective"]):
+        return Solution(None, RESULTS.nonfinite_objective, stats={"reason": "non-finite mixture objective"})
     result = RESULTS.successful if info["converged"] else RESULTS.max_steps_reached
     fitted = Params(pi=pi, mu_k=state.initial_params.mu_k, var_k=state.initial_params.var_k)
     return Solution(
@@ -324,7 +331,7 @@ def fit_refit_step(
 
     - Returns `RESULTS.invalid_input` for invalid inference configuration.
     - Returns `RESULTS.empty_subset` when no observations are selected.
-    - Returns `RESULTS.nonfinite_objective` when ordered mix-SQP fails.
+    - Returns `RESULTS.nonfinite_objective` when ordered mix-SQP fails or returns a non-finite objective.
     """
     config_error = _inference_config_error(config)
     if config_error is not None:
@@ -359,6 +366,8 @@ def fit_refit_step(
             stats={"reason": f"mix-SQP-ordered failed: {exc}"},
         )
 
+    if not np.isfinite(info["objective"]):
+        return Solution(None, RESULTS.nonfinite_objective, stats={"reason": "non-finite mixture objective"})
     result = RESULTS.successful if info["converged"] else RESULTS.max_steps_reached
     return Solution(
         value=Params(pi=pi, mu_k=prev_params.mu_k, var_k=prev_params.var_k),

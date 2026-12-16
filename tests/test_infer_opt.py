@@ -358,3 +358,46 @@ def test_ordered_fit_does_not_resurrect_consecutive_zero_components(constrain_sp
     np.testing.assert_allclose(weights[2:], 0.0, atol=1e-12)
     if constrain_spike:
         assert weights[0] >= baseline[0] - 1e-12
+
+
+@pytest.mark.parametrize("z", [35.0, 40.0, 50.0])
+def test_extreme_signal_preserves_likelihood_ratio(z):
+    config = InferenceConfig(2)
+    prepared = prepare_fit_state(np.array([z, 0.0]), np.ones(2), config)
+    assert prepared.ok
+    likelihood = prepared.value.likelihood_matrix
+    # With two components the signal variance is 0.01 and the null variance is zero.
+    expected = np.exp(0.5 * z**2 * (1 - 1 / 1.01)) / np.sqrt(1.01)
+    np.testing.assert_allclose(likelihood[0, 1] / likelihood[0, 0], expected, rtol=1e-11)
+    fit = fit_baseline(prepared.value, config, prior=np.array([10.0, 1.0]))
+    assert fit.ok
+    assert fit.value.pi[1] > 0.09
+
+
+def test_nonfinite_objective_is_not_recoverable(monkeypatch):
+    config = InferenceConfig(2)
+    state = prepare_fit_state(np.array([1.0]), np.ones(1), config).value
+
+    def failed_solver(*args, **kwargs):
+        return state.initial_params.pi, {"objective": np.inf, "n_iter": 100, "converged": False}
+
+    monkeypatch.setattr(mixture_fit_module, "mix_sqp", failed_solver)
+    monkeypatch.setattr(mixture_fit_module, "mix_sqp_ordered", failed_solver)
+    assert fit_baseline(state, config).result == RESULTS.nonfinite_objective
+    assert fit_refit_step(state.likelihood_matrix, state.initial_params, config).result == RESULTS.nonfinite_objective
+
+
+def test_filtering_recovers_relative_likelihoods_across_blocks(monkeypatch):
+    monkeypatch.setattr(mixture_fit_module, "_BLOCK_ROWS", 2)
+    beta = np.array([0.0, 50.0, -50.0, 1.0, 0.3])
+    s2 = np.ones_like(beta)
+    prepared = prepare_fit_state(beta, s2, InferenceConfig(3))
+    assert prepared.ok
+    full = prepared.value.likelihood_matrix
+    keep = np.array([True, True, False])
+    params = mixture_fit_module.Params(np.array([0.5, 0.5]), np.zeros(1), prepared.value.initial_params.var_k[:1])
+    assert (full[1:3, :2] == 0.0).all()
+    retained = mixture_fit_module._filtered_likelihood_matrix(full, keep, params, beta, s2)
+    expected = np.exp(0.5 * beta**2 * (1 - 1 / 1.01)) / np.sqrt(1.01)
+    np.testing.assert_allclose(retained[:, 1] / retained[:, 0], expected, rtol=1e-11)
+    np.testing.assert_array_equal(full.max(axis=1), np.ones_like(beta))

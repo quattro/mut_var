@@ -369,3 +369,30 @@ def test_simulated_observed_output_is_accepted_by_run_inference_pipeline(monkeyp
     assert isinstance(result_df, pl.DataFrame)
     assert result_df.height > 0
     assert result_df.columns == ["mu0", "var0", "maf", "name", "value"]
+
+
+def test_filtering_extreme_signal_keeps_finite_refit_objectives(tmp_path, monkeypatch):
+    import mut_var.numerics.mixture_fit as mixture
+
+    path = tmp_path / "signals.tsv"
+    pl.DataFrame(
+        {
+            "effect_allele_frequency": np.r_[0.1, 0.001, np.full(99, 0.1)],
+            "beta": np.r_[50.0, np.zeros(100)],
+            "standard_error": np.ones(101),
+        }
+    ).write_csv(path, separator="\t")
+    original = mixture.fit_refit_step
+    objectives = []
+
+    def capture_refit(**kwargs):
+        sol = original(**kwargs)
+        assert sol.ok
+        assert sol.stats is not None
+        objectives.append(sol.stats["objective"])
+        return sol
+
+    monkeypatch.setattr(mixture, "fit_refit_step", capture_refit)
+    result = run_inference_dataframe_pipeline(str(path), num_breaks=2, config=InferenceConfig(3, filter_threshold=0.02))
+    assert result["value"].to_list() == [1.0, 1.0]
+    assert len(objectives) == 2 and np.isfinite(objectives).all()

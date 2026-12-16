@@ -296,7 +296,9 @@ def run_inference_pipeline(
             workflow_log.info("inference pipeline: filtering baseline components")
             filtered_baseline, keep = _filter_components(baseline_solution.value, inference_config.filter_threshold)
             workflow_log.info("inference pipeline: %d / %d remain", int(keep.sum()), int(keep.shape[0]))
-            filtered_likelihood = fit_state.likelihood_matrix[:, keep]
+            filtered_likelihood = mixture_fit_module._filtered_likelihood_matrix(
+                fit_state.likelihood_matrix, keep, filtered_baseline, arrays.beta_hat, arrays.s2
+            )
             filtered_prior = baseline_prior[keep]
 
             workflow_log.info("inference pipeline: fitting refit grid")
