@@ -233,7 +233,15 @@ is not the numerics implementation module.
 - `stats`: diagnostics
 - `state`: optional solver state
 
-Empty-subset and non-finite paths are explicit and diagnosable.
+Baseline and refit numerics validate likelihoods, component arrays, and priors
+before calling the native solver. Incompatible arrays return `invalid_input`.
+The component count for a refit is the number retained after filtering.
+
+A finite fit at the iteration limit remains usable. The inference pipeline logs
+a warning for each affected baseline or refit with its iteration count, final
+optimality gap, and MAF for refits. Direct numerical callers can read
+`epoch_count` and `optimality_gap` from `Solution.stats`. Check `Solution.result`
+before interpreting a fit.
 
 ### Failure Handling Examples
 
@@ -324,9 +332,22 @@ Output includes `mutation_proportion` and `selection` for each variance. For
 are identifiable. For `varying_spectrum`, one additional row with empty `var0`
 reports the shared `transition_maf` ($t_c$).
 
-The optimizer uses three deterministic starts. It searches selection from $10^{-10}$
+The optimizer uses three deterministic starts. With multiple free shares, it
+repeats the best start using a different reference component for the logits.
+The lowest cross-entropy candidate determines the reported estimates.
+It searches selection from $10^{-10}$
 to $10^4 / t_{\min}$ for the smallest positive threshold, restricting hard barriers
 to preserve every positive observation. The transition range is $[10^{-12},1]$.
+
+The fitter compares mutation shares across candidate fits within $10^{-8}$ of
+the best mean cross-entropy per threshold. It warns if a share spans at least
+0.001 in absolute probability, or changes at least twofold with an absolute
+spread of at least $10^{-6}$. These are diagnostic thresholds. Agreement across
+starts cannot establish identifiability. In `Solution.stats`, inspect
+`near_optimal_count`, `mutation_proportion_min`, `mutation_proportion_max` and
+`unstable_components` (zero-based component indices). A single candidate gives
+no information about between-fit variability.
+
 Check warnings about fitted bounds or sparse observations before interpreting
 extrapolations. Similar fits can give very different mutation shares.
 `--fix-singletons` (Python `fix_singletons=True`) fixes each share with only one

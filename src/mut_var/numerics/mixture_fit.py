@@ -89,6 +89,31 @@ def _filtered_likelihood_matrix(
     return retained
 
 
+def _fit_inputs(likelihood: Any, params: Params, prior: np.ndarray | None) -> tuple[np.ndarray, Params, np.ndarray]:
+    """Align the component grid with the actual matrix width, including filtered refits."""
+    L = np.asarray(likelihood, dtype=float)
+    if L.ndim != 2 or L.shape[1] == 0:
+        raise ValueError("expected a likelihood matrix with at least one component")
+    k = L.shape[1]
+    pi = np.asarray(params.pi, dtype=float)
+    mu = np.asarray(params.mu_k, dtype=float)
+    var = np.asarray(params.var_k, dtype=float)
+    if pi.shape != (k,) or not np.isfinite(pi).all() or np.any(pi < 0) or not np.isclose(pi.sum(), 1):
+        raise ValueError("expected one nonnegative proportion per likelihood column, summing to one")
+    if (
+        mu.shape != (k - 1,)
+        or var.shape != (k - 1,)
+        or not np.isfinite(mu).all()
+        or not np.isfinite(var).all()
+        or np.any(var < 0)
+    ):
+        raise ValueError("expected a finite mean and nonnegative variance per signal component")
+    prior_arr = np.ones(k) if prior is None else np.asarray(prior, dtype=float)
+    if prior_arr.shape != (k,) or not np.isfinite(prior_arr).all() or np.any(prior_arr < 1):
+        raise ValueError("expected one finite prior entry >= 1 per likelihood column")
+    return L, Params(pi, mu, var), prior_arr
+
+
 def _augment_with_prior(L: np.ndarray, prior: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     r"""Return ``(L_aug, w_aug)`` encoding a Dirichlet(prior) log-prior on pi.
 
@@ -101,8 +126,6 @@ def _augment_with_prior(L: np.ndarray, prior: np.ndarray) -> tuple[np.ndarray, n
     """
     K = L.shape[1]
     weights = prior - 1.0
-    if (weights < 0.0).any():
-        raise ValueError("prior entries must be >= 1")
     n = L.shape[0]
     data_w = np.ones(n, dtype=float)
     keep = weights > 0.0
@@ -114,8 +137,6 @@ def _augment_with_prior(L: np.ndarray, prior: np.ndarray) -> tuple[np.ndarray, n
 
 
 def _validate_array_inputs(beta_hat: Any, s2: Any) -> Solution:
-    # Boundary check for the sole array entrypoint (`prepare_fit_state`).
-    # Downstream numerics trust the FitState produced here and do not re-check.
     if hasattr(beta_hat, "columns") or hasattr(s2, "columns"):
         return Solution(
             value=None,
@@ -259,17 +280,23 @@ def fit_baseline(
     **Returns:**
 
     - `Solution` whose `value` is fitted `Params` on recoverable or successful runs.
+      Its stats include the iteration count and final feasible-direction optimality gap.
 
     **Failure Modes:**
 
-    - Returns `RESULTS.invalid_input` for invalid inference configuration.
+    - Returns `RESULTS.invalid_input` for incompatible arrays, invalid weights, priors or configuration.
+    - Returns `RESULTS.empty_subset` for a matrix with no observations.
     - Returns `RESULTS.nonfinite_objective` when mix-SQP fails or returns a non-finite objective.
     """
     config_error = _inference_config_error(config)
     if config_error is not None:
         return Solution(None, RESULTS.invalid_input, stats={"reason": config_error})
-    L = state.likelihood_matrix
-    prior_arr = np.ones(L.shape[1], dtype=float) if prior is None else np.asarray(prior, dtype=float)
+    try:
+        L, params, prior_arr = _fit_inputs(state.likelihood_matrix, state.initial_params, prior)
+    except (TypeError, ValueError, OverflowError) as exc:
+        return Solution(None, RESULTS.invalid_input, stats={"reason": str(exc)})
+    if not L.shape[0]:
+        return Solution(None, RESULTS.empty_subset, stats={"reason": "baseline is empty"})
     L_aug, w_aug = _augment_with_prior(L, prior_arr)
     try:
         pi, info = mix_sqp(
@@ -280,6 +307,8 @@ def fit_baseline(
             rtol=config.rtol,
             verbose=verbose,
         )
+    except ValueError as exc:
+        return Solution(None, RESULTS.invalid_input, stats={"reason": str(exc)})
     except Exception as exc:
         # mix-SQP can raise on genuinely non-finite iterates (e.g. divergent
         # line search); surface as a recoverable-looking numerics failure.
@@ -292,13 +321,14 @@ def fit_baseline(
     if not np.isfinite(info["objective"]):
         return Solution(None, RESULTS.nonfinite_objective, stats={"reason": "non-finite mixture objective"})
     result = RESULTS.successful if info["converged"] else RESULTS.max_steps_reached
-    fitted = Params(pi=pi, mu_k=state.initial_params.mu_k, var_k=state.initial_params.var_k)
+    fitted = Params(pi=pi, mu_k=params.mu_k, var_k=params.var_k)
     return Solution(
         value=fitted,
         result=result,
         stats={
             "epoch_count": info["n_iter"],
             "objective": info["objective"],
+            "optimality_gap": info.get("optimality_gap"),
             "converged": info["converged"],
             "num_observations": int(L.shape[0]),
             "used_full_batch_objective": True,
@@ -326,17 +356,21 @@ def fit_refit_step(
     **Returns:**
 
     - `Solution` whose `value` is the updated `Params` on recoverable or successful runs.
+      Its stats include the iteration count and final feasible-direction optimality gap.
 
     **Failure Modes:**
 
-    - Returns `RESULTS.invalid_input` for invalid inference configuration.
+    - Returns `RESULTS.invalid_input` for incompatible arrays, invalid weights, priors or configuration.
     - Returns `RESULTS.empty_subset` when no observations are selected.
     - Returns `RESULTS.nonfinite_objective` when ordered mix-SQP fails or returns a non-finite objective.
     """
     config_error = _inference_config_error(config)
     if config_error is not None:
         return Solution(None, RESULTS.invalid_input, stats={"reason": config_error})
-    L_sub_arr = np.asarray(L_sub, dtype=float)
+    try:
+        L_sub_arr, prev_params, prior_arr = _fit_inputs(L_sub, prev_params, prior)
+    except (TypeError, ValueError, OverflowError) as exc:
+        return Solution(None, RESULTS.invalid_input, stats={"reason": str(exc)})
     if L_sub_arr.shape[0] == 0:
         return Solution(
             value=None,
@@ -346,7 +380,6 @@ def fit_refit_step(
 
     A = build_constraints_matrix(prev_params.pi, constrain_spike=config.constrain_spike)
 
-    prior_arr = np.ones(L_sub_arr.shape[1], dtype=float) if prior is None else np.asarray(prior, dtype=float)
     L_aug, w_aug = _augment_with_prior(L_sub_arr, prior_arr)
     try:
         pi, info = mix_sqp_ordered(
@@ -359,6 +392,8 @@ def fit_refit_step(
             rtol=config.rtol,
             verbose=verbose,
         )
+    except ValueError as exc:
+        return Solution(None, RESULTS.invalid_input, stats={"reason": str(exc)})
     except Exception as exc:
         return Solution(
             value=None,
@@ -375,6 +410,7 @@ def fit_refit_step(
         stats={
             "epoch_count": info["n_iter"],
             "objective": info["objective"],
+            "optimality_gap": info.get("optimality_gap"),
             "converged": info["converged"],
             "n_obs_used": int(L_sub_arr.shape[0]),
             "likelihood_shape": (

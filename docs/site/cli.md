@@ -44,6 +44,10 @@ Logging:
 
 - `-v, --verbose` enables debug logging.
 
+If the baseline or a refit reaches its iteration limit, inference keeps the
+finite estimates and logs a warning with the iteration count, optimality gap,
+and MAF for refits. Check stderr before using the TSV downstream.
+
 ## `curve` Options
 
 - `data` input TSV from `mutvar infer`
@@ -71,6 +75,10 @@ The `varying_spectrum` fit reports a shared `transition_maf` with blank `var0`.
 !!! warning
     Sparse observations or fitted parameters at search bounds can make the
     extrapolation unreliable even when observed proportions fit well.
+    Joint fits also warn when nearly equal mean cross-entropies (within
+    `1e-8`) give substantially different mutation shares. The reported range
+    shows sensitivity to the optimizer starts and choice of reference component.
+    It is not a confidence interval.
 
 ## `simulate` Options
 

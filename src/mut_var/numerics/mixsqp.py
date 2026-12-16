@@ -377,10 +377,13 @@ def _make_log_fn(verbose: bool | Callable[..., Any]) -> Callable[..., None] | No
 def _init_weights(x0: np.ndarray | None, m: int) -> np.ndarray:
     if x0 is None:
         return np.ones(m) / m
-    x = np.asarray(x0, dtype=float).copy()
-    x = np.maximum(x, 0.0)
-    s = x.sum()
-    return x / s if s > 0 else np.ones(m) / m
+    x = np.asarray(x0, dtype=float)
+    if x.shape != (m,) or not np.isfinite(x).all() or np.any(x < 0):
+        raise ValueError(f"expected {m} finite nonnegative starting weights")
+    total = x.sum()
+    if not np.isfinite(total) or total <= 0:
+        raise ValueError("starting weights must have positive finite mass")
+    return x / total
 
 
 def _normalise(x: np.ndarray) -> np.ndarray:
@@ -398,7 +401,11 @@ def _prepare_mixsqp_inputs(
     # optimal pi (the scaling cancels in the log-likelihood ratio) but keeps
     # the individual likelihoods in a range where BLAS-level arithmetic stays
     # well-conditioned.
+    if L.ndim != 2 or not L.size or max(L.shape) > np.iinfo(np.int32).max:
+        raise ValueError("expected a nonempty likelihood matrix within BLAS dimension limits")
     row_max = L.max(axis=1, keepdims=True)
+    if not np.isfinite(row_max).all() or np.any(row_max <= 0) or L.min() < 0:
+        raise ValueError("likelihoods must be finite and nonnegative with positive support in each row")
     row_max = np.maximum(row_max, np.finfo(float).tiny)
     L_f = np.asfortranarray(L / row_max)
 
@@ -408,8 +415,10 @@ def _prepare_mixsqp_inputs(
         w_arr = np.ascontiguousarray(w, dtype=float)
         if w_arr.shape != (L.shape[0],):
             raise ValueError(f"w must have shape ({L.shape[0]},), got {w_arr.shape}")
+        if not np.isfinite(w_arr).all() or np.any(w_arr < 0):
+            raise ValueError("observation weights must be finite and nonnegative")
     w_sum = float(w_arr.sum())
-    if w_sum <= 0.0:
+    if not np.isfinite(w_sum) or w_sum <= 0.0:
         raise ValueError("sum(w) must be positive")
     return L_f, w_arr, w_sum
 
@@ -482,6 +491,10 @@ def mix_sqp(
       with keys ``converged``, ``n_iter``, ``objective``, and ``optimality_gap``.
       Convergence requires small accepted steps and objective changes plus a
       feasible-direction optimality gap no larger than ``atol + rtol``.
+
+    **Raises:**
+
+    - `ValueError` for incompatible dimensions or invalid likelihoods or weights.
     """
     L = np.asarray(L, dtype=float)
     _n, m = L.shape
@@ -596,19 +609,23 @@ def mix_sqp_ordered(
       with keys ``converged``, ``n_iter``, ``objective``, and ``optimality_gap``.
       Convergence requires small accepted steps and objective changes plus a
       feasible-direction optimality gap no larger than ``atol + rtol``.
+
+    **Raises:**
+
+    - `ValueError` for incompatible dimensions or invalid likelihoods or weights.
     """
     L = np.asarray(L, dtype=float)
-    A = _scale_constraints(np.asarray(A, dtype=float))
     _n, m = L.shape
+    A = np.asarray(A, dtype=float)
+    if A.ndim != 2 or A.shape[1] != m or not np.isfinite(A).all():
+        raise ValueError("expected finite constraints with one column per component")
+    A = _scale_constraints(A)
     L_f, w_arr, w_sum = _prepare_mixsqp_inputs(L, w)
 
     # Default initialisation from the baseline proportions so the starting
     # point is consistent with the refit constraints.
-    if x0 is None:
-        b = np.asarray(baseline, dtype=float)
-        s = b.sum()
-        x = b / s if s > 0 else np.ones(m) / m
-    else:
+    x = _init_weights(baseline, m)
+    if x0 is not None:
         x = _init_weights(x0, m)
 
     # Preallocated workspaces; same layout as mix_sqp.

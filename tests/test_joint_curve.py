@@ -166,3 +166,53 @@ def test_joint_cli_fixed_singleton(tmp_path):
     )
     with pytest.raises(ValueError, match="joint"):
         run_curve_pipeline(str(path), generate_plots=False, fix_singletons=True)
+
+
+def test_near_optimal_ranges_use_component_order_and_exclude_poor_starts(monkeypatch, tmp_path, caplog):
+    from scipy.optimize import OptimizeResult
+
+    import mut_var.numerics.joint_curve as joint
+
+    # Two comparable solutions differ strongly for a rare component. The
+    # other start is far worse and the failed solve must also be excluded.
+    candidates = [
+        (1.0, [0.6, 0.39999, 0.00001], True),
+        (1.1, [0.1, 0.1, 0.8], True),
+        (0.9, [0.3, 0.3, 0.4], False),
+        (1.000000015, [0.602, 0.39797, 0.00003], True),
+    ]
+    calls = []
+
+    def solve(fun, start, *, args, **kwargs):
+        (order,) = args
+        calls.append(order.tolist())
+        loss, p, ok = candidates[(len(calls) - 1) % 4]
+        x = start.copy()
+        x[:2] = np.log(np.array(p)[order[:-1]] / p[order[-1]])
+        return OptimizeResult(x=x, fun=loss, success=ok, status=0 if ok else 2, nit=10)
+
+    monkeypatch.setattr(joint, "minimize", solve)
+    t = np.array([0.01, 0.02])
+    observed = np.array([[0.6, 0.39, 0.01], [0.61, 0.38, 0.01]])
+    sol = fit_joint_curve_model(t, observed, method="growth_smooth")
+    assert sol.ok and sol.stats
+    assert calls[0][-1] != calls[-1][-1]
+    assert sol.stats["near_optimal_count"] == 2
+    assert sol.stats["unstable_components"] == [0, 1, 2]
+    np.testing.assert_allclose(sol.stats["mutation_proportion_min"], [0.6, 0.39797, 0.00001])
+    np.testing.assert_allclose(sol.stats["mutation_proportion_max"], [0.602, 0.39999, 0.00003])
+    path = tmp_path / "joint.tsv"
+    pl.DataFrame({"maf": np.repeat(t, 3), "var0": np.tile([0.0, 0.2, 2.0], 2), "value": observed.ravel()}).write_csv(
+        path, separator="\t"
+    )
+    run_curve_pipeline(str(path), method="growth_smooth", generate_plots=False)
+    assert "Unstable mutation proportion at var0=2 across 2 near-optimal fits" in caplog.text
+
+
+def test_identifiable_growth_has_consistent_extrapolations():
+    t = np.geomspace(1e-6, 0.3, 50)
+    observed = evaluate_joint_curve_fit(example("growth_smooth"), t)
+    sol = fit_joint_curve_model(t, observed, method="growth_smooth")
+    assert sol.ok and sol.stats
+    assert sol.stats["near_optimal_count"] >= 2
+    assert not sol.stats["unstable_components"]

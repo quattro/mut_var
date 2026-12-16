@@ -121,6 +121,14 @@ def _run_joint_curve(
         raise RuntimeError(stats.get("reason", "joint curve fit failed"))
     if stats.get("at_bound"):
         log.warning("joint fit reached a parameter bound, extrapolated proportions may be unreliable")
+    for index in stats.get("unstable_components", []):
+        log.warning(
+            "Unstable mutation proportion at var0=%.8g across %d near-optimal fits (%.8g to %.8g).",
+            variances[index],
+            stats["near_optimal_count"],
+            stats["mutation_proportion_min"][index],
+            stats["mutation_proportion_max"][index],
+        )
     sparse = variances[(values > 0).sum(axis=0) == 1]
     if sparse.size:
         log.warning(
@@ -172,6 +180,7 @@ def run_curve_pipeline(
     - `fix_singletons`: For joint fits, fix mutation shares with one positive observation to its value.
     - Joint methods `constant_size_cutoff`, `constant_size_smooth`, `growth_cutoff`, `growth_smooth`,
       and `varying_spectrum` require a complete grid of proportions normalized per MAF.
+      The pipeline logs warnings for unstable extrapolations across near-optimal fits.
     - `method` (independent): `sigmoid`, `isotonic`, `mono_spline`, `invlog_linear`, `invlog_logit`,
       or `invlog_sigmoid`.
       Two-parameter inverse-log methods fit each component independently and report `a`, `b`;

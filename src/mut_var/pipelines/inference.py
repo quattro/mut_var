@@ -116,9 +116,20 @@ def _solver_debug_callback(
     return _verbose
 
 
+def _warn_iteration_limit(log: logging.Logger, stage: str, solution: Solution) -> None:
+    stats = solution.stats or {}
+    log.warning(
+        "inference pipeline: %s max_steps_reached (iterations=%s, optimality_gap=%s). Using last finite iterate.",
+        stage,
+        stats.get("epoch_count"),
+        stats.get("optimality_gap"),
+    )
+
+
 def _run_refit_grid(
     L_full: np.ndarray,
     maf_masks: np.ndarray,
+    maf_grid: np.ndarray,
     init: Params,
     config: InferenceConfig,
     workflow_log: logging.Logger,
@@ -170,6 +181,9 @@ def _run_refit_grid(
             )
         if step_solution.result == RESULTS.max_steps_reached:
             any_max_steps = True
+            _warn_iteration_limit(
+                workflow_log, f"refit {idx + 1}/{len(maf_grid)} at MAF={maf_grid[idx]:.12g}", step_solution
+            )
 
         threshold_diagnostics.append({"threshold_index": idx, **dict(step_solution.stats or {})})
         models.append(step_solution.value)
@@ -217,7 +231,9 @@ def run_inference_pipeline(
 
     **Returns:**
 
-    - Long-format inference dataframe suitable for downstream output.
+    - Long-format inference dataframe suitable for downstream output. Iteration limits
+      retain finite estimates and log the stage, threshold (for refits), iteration count,
+      and optimality gap at warning level.
 
     **Raises:**
 
@@ -290,6 +306,8 @@ def run_inference_pipeline(
             baseline_solution.result.value,
         )
 
+        if baseline_solution.result == RESULTS.max_steps_reached:
+            _warn_iteration_limit(workflow_log, "baseline", baseline_solution)
         if not is_recoverable_result(baseline_solution.result):
             solution = baseline_solution
         else:
@@ -305,6 +323,7 @@ def run_inference_pipeline(
             refit_solution = _run_refit_grid(
                 filtered_likelihood,
                 maf_masks,
+                maf_grid,
                 filtered_baseline,
                 inference_config,
                 workflow_log,

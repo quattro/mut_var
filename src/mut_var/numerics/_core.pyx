@@ -13,6 +13,7 @@ cimport cython
 import numpy as np
 cimport numpy as cnp
 from libc.math cimport log, sqrt
+from libc.limits cimport INT_MAX
 from scipy.linalg.cython_blas cimport dgemv, dsyrk
 
 cnp.import_array()
@@ -20,15 +21,33 @@ cnp.import_array()
 DTYPE = np.float64
 
 
+cdef void _check_buffers(cnp.ndarray L, cnp.ndarray x, cnp.ndarray w, double w_sum, cnp.ndarray q) except *:
+    # BLAS takes raw pointers, unit vector strides and 32-bit dimensions.
+    if not (0 < L.shape[0] <= INT_MAX and 0 < L.shape[1] <= INT_MAX):
+        raise ValueError("invalid BLAS dimensions")
+    if not L.flags.f_contiguous or not L.flags.aligned:
+        raise ValueError("L must be aligned and Fortran contiguous")
+    if not (0 < w_sum < np.inf):
+        raise ValueError("weight sum must be positive and finite")
+    _check_vector(x, L.shape[1], False)
+    _check_vector(w, L.shape[0], False)
+    _check_vector(q, L.shape[0], True)
+
+
+cdef void _check_vector(cnp.ndarray a, Py_ssize_t size, bint output) except *:
+    if a.shape[0] != size or not a.flags.c_contiguous or not a.flags.aligned or (output and not a.flags.writeable):
+        raise ValueError("invalid BLAS vector length, layout or writability")
+
+
 def compute_grad_hess(
-    cnp.ndarray[DTYPE_t, ndim=2] L,
-    cnp.ndarray[DTYPE_t, ndim=1] x,
-    cnp.ndarray[DTYPE_t, ndim=1] w,
+    cnp.ndarray[DTYPE_t, ndim=2] L not None,
+    cnp.ndarray[DTYPE_t, ndim=1] x not None,
+    cnp.ndarray[DTYPE_t, ndim=1] w not None,
     double w_sum,
-    cnp.ndarray[DTYPE_t, ndim=1] g,
-    cnp.ndarray[DTYPE_t, ndim=2] H,
-    cnp.ndarray[DTYPE_t, ndim=1] q,
-    cnp.ndarray[DTYPE_t, ndim=2] B,
+    cnp.ndarray[DTYPE_t, ndim=1] g not None,
+    cnp.ndarray[DTYPE_t, ndim=2] H not None,
+    cnp.ndarray[DTYPE_t, ndim=1] q not None,
+    cnp.ndarray[DTYPE_t, ndim=2] B not None,
 ):
     r"""Compute gradient and Hessian of the weighted nonneg-reformulated objective f̃.
 
@@ -51,9 +70,15 @@ def compute_grad_hess(
     Hessian:   ``H_kl = (1/W) sum_j w_j L[j,k] L[j,l] / (Lx)[j]^2``
     where ``W = sum(w)``.
     """
+    _check_buffers(L, x, w, w_sum, q)
     cdef int n = L.shape[0]
     cdef int m = L.shape[1]
     cdef int i, k
+    _check_vector(g, m, True)
+    if (H.shape[0] != m or H.shape[1] != m or B.shape[0] != n or B.shape[1] != m
+            or not H.flags.f_contiguous or not B.flags.f_contiguous
+            or not H.flags.behaved or not B.flags.behaved):
+        raise ValueError("invalid Hessian or scratch matrix shape or layout")
     cdef double inv_W = 1.0 / w_sum
     cdef double neg_inv_W = -1.0 / w_sum
     cdef double one_d = 1.0
@@ -105,11 +130,11 @@ def compute_grad_hess(
 
 
 def compute_objective(
-    cnp.ndarray[DTYPE_t, ndim=2] L,
-    cnp.ndarray[DTYPE_t, ndim=1] x,
-    cnp.ndarray[DTYPE_t, ndim=1] w,
+    cnp.ndarray[DTYPE_t, ndim=2] L not None,
+    cnp.ndarray[DTYPE_t, ndim=1] x not None,
+    cnp.ndarray[DTYPE_t, ndim=1] w not None,
     double w_sum,
-    cnp.ndarray[DTYPE_t, ndim=1] q,
+    cnp.ndarray[DTYPE_t, ndim=1] q not None,
 ) -> double:
     r"""Evaluate the weighted nonneg-reformulated objective f̃ at x.
 
@@ -125,6 +150,7 @@ def compute_objective(
 
     - ``f̃(x) = -(1/W) sum_j w_j log((Lx)_j) + sum_k x_k``
     """
+    _check_buffers(L, x, w, w_sum, q)
     cdef int n = L.shape[0]
     cdef int m = L.shape[1]
     cdef double one_d = 1.0
@@ -148,15 +174,15 @@ def compute_objective(
 
 
 def line_search(
-    cnp.ndarray[DTYPE_t, ndim=2] L,
-    cnp.ndarray[DTYPE_t, ndim=1] x,
-    cnp.ndarray[DTYPE_t, ndim=1] w,
+    cnp.ndarray[DTYPE_t, ndim=2] L not None,
+    cnp.ndarray[DTYPE_t, ndim=1] x not None,
+    cnp.ndarray[DTYPE_t, ndim=1] w not None,
     double w_sum,
-    cnp.ndarray[DTYPE_t, ndim=1] p,
+    cnp.ndarray[DTYPE_t, ndim=1] p not None,
     double f0,
-    cnp.ndarray[DTYPE_t, ndim=1] g,
-    cnp.ndarray[DTYPE_t, ndim=1] q,
-    cnp.ndarray[DTYPE_t, ndim=1] x_try,
+    cnp.ndarray[DTYPE_t, ndim=1] g not None,
+    cnp.ndarray[DTYPE_t, ndim=1] q not None,
+    cnp.ndarray[DTYPE_t, ndim=1] x_try not None,
     double alpha = 1.0,
     double rho = 0.5,
     double c = 1e-4,
@@ -184,8 +210,12 @@ def line_search(
 
     - Step size satisfying the Armijo condition, or the smallest tried.
     """
+    _check_buffers(L, x, w, w_sum, q)
     cdef int n = L.shape[0]
     cdef int m = L.shape[1]
+    _check_vector(p, m, False)
+    _check_vector(g, m, False)
+    _check_vector(x_try, m, True)
     cdef double gTp = 0.0
     cdef double f_try, qi_val
     cdef int i, k, _iter

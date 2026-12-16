@@ -127,6 +127,10 @@ def fit_joint_curve_model(
 
     A `Solution` carrying a `JointCurveFitResult`. Smooth growth reports selection relative
     to the minimum. The varying model estimates one shared transition MAF.
+    Stats report the component-wise mutation share range across candidate fits
+    within $10^{-8}$ of the best mean cross-entropy. `unstable_components`
+    lists indices with a range of at least $10^{-3}$ or a twofold change
+    spanning at least $10^{-6}$. These ranges are sensitivity diagnostics.
 
     **Failure Modes:**
 
@@ -159,8 +163,8 @@ def fit_joint_curve_model(
 def _optimize(t: np.ndarray, y: np.ndarray, method: JointCurveMethod, fixed: np.ndarray) -> Solution:
     k = y.shape[1]
     positive = y > 0
-    free = ~fixed
-    n = int(free.sum()) - 1
+    free = np.flatnonzero(~fixed)
+    n = len(free) - 1
     shares = np.where(fixed, y.max(0), 0.0)
     remaining = 1 - shares.sum()
     varying = method == "varying_spectrum"
@@ -177,33 +181,32 @@ def _optimize(t: np.ndarray, y: np.ndarray, method: JointCurveMethod, fixed: np.
         bounds.append((np.log(1e-12), 0.0))
 
     # One reference logit removes the arbitrary shift among free shares.
-    def decode(q):
+    def decode(q, order):
         log_p = np.log(shares, where=fixed, out=np.zeros(k))
-        log_p[free] = np.log(remaining) + log_softmax(np.r_[q[:n], 0.0])
+        log_p[order] = np.log(remaining) + log_softmax(np.r_[q[:n], 0.0])
         p = shares.copy()
-        p[free] = np.exp(log_p[free])
+        p[order] = np.exp(log_p[order])
         tc = float(np.exp(q[-1])) if varying else None
         return JointCurveFitResult(method, p, np.exp(q[n : n + k]), tc), log_p
 
-    def objective(q):
-        fit, log_p = decode(q)
+    def objective(q, order):
+        fit, log_p = decode(q, order)
         log_w, ds, dc = _log_weights(fit, t)
         log_pred = log_softmax(log_p + log_w, axis=1)
         # Exclude 0 log 0 terms at hard barriers.
         loss = -np.sum(y[positive] * log_pred[positive])
         residual = np.exp(log_pred) - y
-        mass_grad = residual[:, free].sum(0)
-        mass_grad -= mass_grad.sum() * fit.mutation_proportion[free] / remaining
+        mass_grad = residual[:, order].sum(0)
+        mass_grad -= mass_grad.sum() * fit.mutation_proportion[order] / remaining
         grad = np.r_[mass_grad[:n], (residual * ds).sum(0)]
         if dc is not None:
             grad = np.r_[grad, np.sum(residual * dc)]
         return loss, grad
 
-    initial = np.log(np.maximum(y[np.argmin(t), free], 1e-10))
-    best = None
-    # Start both well below and near observed barriers. Vary the common
-    # selection scale too, since it affects curvature for constant size.
-    for scale in (0.05, 0.65, 2.0):
+    candidates = []
+
+    def run_start(scale, order):
+        initial = np.log(np.maximum(y[np.argmin(t), order], 1e-10))
         s = np.minimum(scale / np.maximum(last, scale_floor), upper * 0.98)
         start = np.r_[initial[:n] - initial[-1], np.log(s)]
         if varying:
@@ -211,24 +214,43 @@ def _optimize(t: np.ndarray, y: np.ndarray, method: JointCurveMethod, fixed: np.
         result = minimize(
             objective,
             start,
+            args=(order,),
             jac=True,
             bounds=bounds,
             method="L-BFGS-B",
             options={"maxiter": 2000, "ftol": 1e-15, "gtol": 1e-10, "maxls": 60, "maxcor": 30},
         )
-        if (
-            np.isfinite(result.fun)
-            and (result.success or result.status == 1)
-            and (best is None or result.fun < best.fun)
-        ):
-            best = result
-    if best is None:
+        if np.isfinite(result.fun) and np.isfinite(result.x).all() and (result.success or result.status == 1):
+            candidate, _ = decode(result.x, order)
+            candidates.append((result, candidate, scale))
+
+    for scale in (0.05, 0.65, 2.0):
+        run_start(scale, free)
+    if not candidates:
         return Solution(None, RESULTS.nonfinite_objective, {"reason": "joint curve optimization failed"})
-    fit, _ = decode(best.x)
+    # Change the reference logit without changing the model or column order.
+    # This probes flat directions even if only one start approached the optimum.
+    if n:
+        run_start(min(candidates, key=lambda item: item[0].fun)[2], free[::-1])
+    best, fit, _ = min(candidates, key=lambda item: item[0].fun)
+    near = np.stack(
+        [
+            candidate.mutation_proportion
+            for result, candidate, _ in candidates
+            if (result.fun - best.fun) / len(t) <= 1e-8
+        ]
+    )
+    low, high = near.min(axis=0), near.max(axis=0)
+    spread = high - low
+    unstable = (spread >= 1e-3) | ((spread >= 1e-6) & (high >= 2 * low))
     if method == "growth_smooth":
         fit = fit._replace(selection=fit.selection - fit.selection.min())
     stats = {
         "cross_entropy": float(best.fun),
+        "near_optimal_count": len(near),
+        "mutation_proportion_min": low.tolist(),
+        "mutation_proportion_max": high.tolist(),
+        "unstable_components": np.flatnonzero(unstable).tolist(),
         "iterations": int(best.nit),
         "at_bound": any(np.isclose(x, lo) or np.isclose(x, hi) for x, (lo, hi) in zip(best.x[n:], bounds[n:])),
     }

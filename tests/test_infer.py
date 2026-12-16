@@ -396,3 +396,25 @@ def test_filtering_extreme_signal_keeps_finite_refit_objectives(tmp_path, monkey
     result = run_inference_dataframe_pipeline(str(path), num_breaks=2, config=InferenceConfig(3, filter_threshold=0.02))
     assert result["value"].to_list() == [1.0, 1.0]
     assert len(objectives) == 2 and np.isfinite(objectives).all()
+
+
+def test_iteration_warnings_identify_baseline_and_each_refit(tmp_path, caplog):
+    path = tmp_path / "input.tsv"
+    pl.DataFrame(
+        {
+            "effect_allele_frequency": [0.01, 0.02, 0.03, 0.04] * 20,
+            "beta": [2.0, 0.5, 0.01, 0.0] * 20,
+            "standard_error": [0.1] * 80,
+        }
+    ).write_csv(path, separator="\t")
+    with caplog.at_level(logging.WARNING, logger="mut_var.pipelines.inference"):
+        result = run_inference_dataframe_pipeline(
+            str(path), highest=0.04, num_breaks=3, config=InferenceConfig(5, max_iter=1, filter_threshold=0)
+        )
+    assert result.height == 15
+    messages = [r.getMessage() for r in caplog.records if r.name == "mut_var.pipelines.inference"]
+    assert any("baseline" in msg for msg in messages)
+    assert any("refit" in msg and "MAF=0.01" in msg for msg in messages)
+    for msg in messages:
+        assert "max_steps_reached" in msg and "iterations=1" in msg
+        assert "optimality_gap=" in msg and "None" not in msg

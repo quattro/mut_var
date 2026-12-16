@@ -429,3 +429,73 @@ def test_spike_ordering_skips_leading_zero_signals():
     assert np.max(constrained @ candidate) > 1e-8
     free = mixsqp_module.build_constraints_matrix(baseline)
     assert np.max(free @ candidate) <= 1e-12
+
+
+@pytest.mark.parametrize(
+    "issue", ["columns", "vector", "nan", "negative", "zero_row", "prior_shape", "prior_domain", "pi", "mu", "variance"]
+)
+def test_invalid_fit_inputs_never_enter_native_solver(monkeypatch, issue):
+    def unexpected(*args):
+        pytest.fail("native call on invalid inputs")
+
+    monkeypatch.setattr(mixsqp_module, "compute_objective", unexpected)
+    config = InferenceConfig(3)
+    state = prepare_fit_state(np.array([1.0, 2.0]), np.ones(2), config).value
+    likelihood = state.likelihood_matrix
+    params = state.initial_params
+    prior = np.ones(3)
+    if issue == "columns":
+        likelihood = np.ones((2, 4))
+    elif issue == "vector":
+        likelihood = np.ones(3)
+    elif issue == "nan":
+        likelihood[0, 0] = np.nan
+    elif issue == "negative":
+        likelihood[0, 0] = -1.0
+    elif issue == "zero_row":
+        likelihood[0] = 0.0
+    elif issue == "prior_shape":
+        prior = np.ones(2)
+    elif issue == "prior_domain":
+        prior[0] = np.nan
+    elif issue == "pi":
+        params = params._replace(pi=np.array([0.5, -0.1, 0.6]))
+    elif issue == "mu":
+        params = params._replace(mu_k=np.zeros(1))
+    else:
+        params = params._replace(var_k=np.array([-1.0, 2.0]))
+    for sol in (
+        fit_baseline(mixture_fit_module.FitState(likelihood, params), config, prior=prior),
+        fit_refit_step(likelihood, params, config, prior=prior),
+    ):
+        assert sol.result == RESULTS.invalid_input
+        assert sol.stats and sol.stats["reason"]
+
+
+def test_solver_validates_warm_starts_and_constraints(monkeypatch):
+    monkeypatch.setattr(mixsqp_module, "compute_objective", lambda *args: pytest.fail("unexpected native call"))
+    likelihood = np.ones((3, 2))
+    for x in (np.ones(1), np.ones((2, 1)), np.array([1.0, np.nan]), np.array([-1.0, 2.0])):
+        with pytest.raises(ValueError):
+            mixsqp_module.mix_sqp(likelihood, x0=x)
+        with pytest.raises(ValueError):
+            mixsqp_module.mix_sqp_ordered(likelihood, np.empty((0, 2)), x)
+    with pytest.raises(ValueError):
+        mixsqp_module.mix_sqp_ordered(likelihood, np.ones((1, 3)), np.ones(2))
+
+
+def test_native_buffer_guards():
+    from mut_var.numerics import _core
+
+    matrix = np.ones((4, 2), order="F")
+    x = np.ones(2)
+    w = np.ones(4)
+    q = np.empty(4)
+    with pytest.raises(ValueError):
+        _core.compute_objective(matrix, x[:1], w, 4.0, q)
+    with pytest.raises(ValueError):
+        _core.compute_objective(matrix, x, w, 4.0, np.zeros(8)[::2])
+    with pytest.raises(ValueError):
+        _core.compute_grad_hess(matrix, x, w, 4.0, x.copy(), np.eye(2, order="F"), q, np.ones((3, 2), order="F"))
+    with pytest.raises(ValueError):
+        _core.line_search(matrix, x, w, 4.0, x, 0.0, x, q, np.empty(1))
