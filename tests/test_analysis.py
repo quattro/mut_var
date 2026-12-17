@@ -1,5 +1,4 @@
 import json
-import logging
 
 from typing import Any
 
@@ -11,7 +10,7 @@ import mut_var.cli as cli
 import mut_var.pipelines.analysis as analysis
 
 from mut_var import InferenceConfig, run_analysis_pipeline, summarize_mutational_effects
-from tests.test_cli_contracts import _patch_streams
+from tests.helpers import patch_streams
 
 
 @pytest.fixture
@@ -89,7 +88,7 @@ def test_autosomes_and_deletion_estimates(observations, caplog, tmp_path):
     assert "Dropped 4" in caplog.text
     assert result.inference["maf"].min() == pytest.approx(0.001)
     assert result.loco is not None
-    assert result.loco["chromosome"].to_list() == [1, 2, 22]
+    assert set(result.loco["chromosome"]) == {1, 2, 22}
     assert result.loco["n_retained"].to_list() == [1200] * 3
     assert result.loco["failure_reason"].null_count() == 3
     subset = tmp_path / "subset.tsv"
@@ -98,13 +97,14 @@ def test_autosomes_and_deletion_estimates(observations, caplog, tmp_path):
     ).write_csv(subset, separator="\t")
     independent = run_analysis_pipeline(str(subset), **options)
     vm = independent.summary["mutational_variance"][0]
-    assert result.loco["mutational_variance"][1] == pytest.approx(vm)
-    assert result.loco["delta"][1] == pytest.approx(vm - result.summary["mutational_variance"][0])
+    deletion = result.loco.filter(pl.col("chromosome") == 2)
+    assert deletion["mutational_variance"].item() == pytest.approx(vm)
+    assert deletion["delta"].item() == pytest.approx(vm - result.summary["mutational_variance"][0])
 
 
 def test_cli_analysis_and_reuse(observations, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    _, err = _patch_streams(monkeypatch)
+    _, err = patch_streams(monkeypatch)
     assert (
         cli.run_cli(
             [
@@ -144,23 +144,27 @@ def test_cli_analysis_and_reuse(observations, monkeypatch, tmp_path):
         if name == "summary":
             assert table["mutational_variance"].null_count() == 2
             assert table["inference_converged"].null_count() == 0
-    (tmp_path / source).write_text("changed")
-    assert cli._inference_stats(source, logging.getLogger(__name__)) is None
+    # Reusing a prefix can leave stale diagnostics alongside a valid table.
+    meta["inference_sha256"] = "stale"
+    (tmp_path / "mutvar.metadata.json").write_text(json.dumps(meta))
+    assert cli.run_cli(["curve", source, "--no-plots", "-o", "stale"]) == 0, err.getvalue()
+    summary = pl.read_csv("stale.summary.tsv", separator="\t")
+    assert summary["inference_converged"].item() is None
+    assert "metadata" in err.getvalue().lower()
 
 
 @pytest.mark.parametrize("all_failed", [False, True])
 def test_loco_failures_preserve_full_fit(observations, tmp_path, monkeypatch, all_failed):
     monkeypatch.chdir(tmp_path)
-    _, err = _patch_streams(monkeypatch)
+    _, err = patch_streams(monkeypatch)
     original = analysis._infer_arrays
-    calls = 0
+    # The first input row is a unique marker for chromosome 1.
+    marker = pl.read_csv(observations, separator="\t", columns=["beta"])["beta"][0]
 
-    def fail_deletion(*args):
-        nonlocal calls
-        calls += 1
-        if calls == 2 or (all_failed and calls > 1):
+    def fail_deletion(arrays, *args):
+        if marker not in arrays.beta_hat or (all_failed and len(arrays.af) == 1200):
             raise RuntimeError("empty subset")
-        return original(*args)
+        return original(arrays, *args)
 
     monkeypatch.setattr(analysis, "_infer_arrays", fail_deletion)
     code = cli.run_cli(
@@ -180,11 +184,14 @@ def test_loco_failures_preserve_full_fit(observations, tmp_path, monkeypatch, al
         ]
     )
     assert code == int(all_failed), err.getvalue()
-    assert "LOCO ANALYSIS COMPLETED WITH WARNINGS" in err.getvalue()
+    assert "LOCO" in err.getvalue() and "empty subset" in err.getvalue()
     assert (tmp_path / "mutvar.summary.tsv").exists()
     table = pl.read_csv("mutvar.loco.tsv", separator="\t")
-    assert table["failure_reason"][0] == "empty subset"
-    assert table["delta"].null_count() == (3 if all_failed else 1)
+    failed = table.filter(pl.col("status") == "failed")
+    assert set(failed["chromosome"]) == ({1, 2, 22} if all_failed else {1})
+    assert set(failed["failure_reason"]) == {"empty subset"}
+    assert failed["delta"].null_count() == failed.height
+    assert table["delta"].null_count() == failed.height
 
 
 def test_no_autosomes_and_one_autosome(tmp_path):
@@ -197,7 +204,7 @@ def test_no_autosomes_and_one_autosome(tmp_path):
 
 def test_analysis_rejects_aliased_summary(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    _patch_streams(monkeypatch)
+    patch_streams(monkeypatch)
     source = tmp_path / "mutvar.summary.tsv"
     source.write_text("original")
     assert cli.run_cli(["analyze", str(source), "--mutation-rate", ".1"]) == 2

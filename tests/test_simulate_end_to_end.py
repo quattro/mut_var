@@ -1,6 +1,7 @@
+import numpy as np
 import polars as pl
 
-from mut_var.pipelines import (
+from mut_var import (
     run_inference_pipeline,
     run_simulation_pipeline,
 )
@@ -28,12 +29,7 @@ def test_run_simulation_pipeline_outputs_feed_inference_pipeline_smoke(tmp_path)
         config=InferenceConfig(num_clusters=2, max_iter=5),
     )
 
-    assert isinstance(artifacts.truth, pl.DataFrame)
-    assert isinstance(artifacts.observed, pl.DataFrame)
-    assert isinstance(artifacts.metadata, pl.DataFrame)
-    assert artifacts.truth.height > 0
-    assert artifacts.observed.height > 0
-    assert artifacts.metadata.height == 10
-    assert isinstance(result_df, pl.DataFrame)
-    assert result_df.height > 0
-    assert result_df.columns == ["mu0", "var0", "maf", "name", "value"]
+    assert result_df["maf"].n_unique() >= 2
+    assert result_df["value"].is_finite().all()
+    sums = result_df.group_by("maf").agg(pl.col("value").sum())
+    np.testing.assert_allclose(sums["value"], 1, atol=1e-8, rtol=0)

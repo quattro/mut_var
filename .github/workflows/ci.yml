@@ -57,9 +57,9 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked --extra dev
-      - run: uv run --frozen ruff check src tests scripts setup.py
-      - run: uv run --frozen ruff format --check src tests scripts setup.py
-      - run: uv run --frozen ty check src tests scripts
+      - run: uv run --frozen ruff check src tests benchmarks setup.py
+      - run: uv run --frozen ruff format --check src tests benchmarks setup.py
+      - run: uv run --frozen ty check src tests benchmarks
       - if: always()
         run: uv cache prune --ci
 

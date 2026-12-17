@@ -22,9 +22,9 @@ After editing dependencies, run `uv lock` and commit both the lockfile and
 Run the same quality gates as CI:
 
 ```bash
-uv run --frozen ruff check src tests scripts setup.py
-uv run --frozen ruff format --check src tests scripts setup.py
-uv run --frozen ty check src tests scripts
+uv run --frozen ruff check src tests benchmarks setup.py
+uv run --frozen ruff format --check src tests benchmarks setup.py
+uv run --frozen ty check src tests benchmarks
 uv run --frozen pytest -p no:capture
 ```
 
@@ -59,7 +59,7 @@ Git history. Source archives carry the generated version metadata and Cython sou
 
 CI builds and installs the sdist separately. cibuildwheel builds and tests wheels
 for CPython 3.10–3.14 on Linux x86_64 and macOS Intel/Apple Silicon. Each installed
-artifact runs `scripts/smoke_test.py`, which exercises the compiled solver, a curve
+artifact runs `tests/smoke_test.py`, which exercises the compiled solver, a curve
 fit, and the `mutvar` CLI. These platforms are the binary release targets; other
 platforms may need a source build.
 

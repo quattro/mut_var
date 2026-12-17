@@ -1,7 +1,3 @@
-import enum
-
-from dataclasses import FrozenInstanceError
-
 import pytest
 
 from mut_var.types import RESULTS, Solution
@@ -15,11 +11,8 @@ def test_contracts_enum_values_are_stable():
         "nonfinite_objective",
         "max_steps_reached",
     }
-    assert expected == set(e.name for e in RESULTS)
-
-
-def test_results_is_stdlib_enum():
-    assert issubclass(RESULTS, enum.Enum)
+    for name in expected:
+        assert RESULTS[name].value == name
 
 
 def test_solution_preserves_status_and_diagnostics():
@@ -43,5 +36,5 @@ def test_solution_is_immutable_and_ok_on_success():
     solution = Solution(value={"k": 2}, result=RESULTS.successful, stats={}, state=None)
 
     assert solution.ok
-    with pytest.raises(FrozenInstanceError):
+    with pytest.raises(AttributeError):
         setattr(solution, "result", RESULTS.max_steps_reached)

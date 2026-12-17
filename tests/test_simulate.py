@@ -3,12 +3,7 @@ from __future__ import annotations
 import polars as pl
 import pytest
 
-import mut_var
-
-from mut_var.pipelines import (
-    run_simulation_pipeline,
-    SimulationArtifacts,
-)
+from mut_var import run_simulation_pipeline, SimulationArtifacts
 from mut_var.types import RESULTS, SimulationConfig, Solution
 
 
@@ -24,10 +19,6 @@ def _pipeline_config(n_rows: int = 200) -> SimulationConfig:
         sample_size=50000.0,
         se_scale=1.0,
     )
-
-
-def test_package_root_exports_simulation_pipeline_entrypoint():
-    assert callable(mut_var.run_simulation_pipeline)
 
 
 def test_run_simulation_pipeline_returns_three_dataframe_artifacts():

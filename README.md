@@ -155,66 +155,6 @@ Inference handoff:
 mutvar infer out/demo.observed.tsv -o out/demo
 ```
 
-### Simulation Comparison Plots (Inferred vs Simulated Proportions)
-
-You can compare inferred mixture proportions against simulated component proportions by combining:
-
-- `out/demo.truth.tsv` (from `mutvar simulate`)
-- `out/demo.inference.tsv` (from `mutvar infer out/demo.observed.tsv ...`)
-
-Recommended outputs for this analysis workflow:
-
-- `component_proportions.tsv` — per-threshold comparison table (`maf`, `component`, simulated/inferred proportions)
-- `component_proportions_vs_maf.png` — semilog MAF plot with simulated vs inferred proportion overlays for each component
-- `component_proportions_scatter.png` — inferred vs simulated proportion scatter plot per component (use `[0, 1]` axes for calibration-style reading)
-
-Comparison notes:
-
-- Inferred component labels are not guaranteed to match simulated component IDs.
-- For component-wise comparisons, match inferred components to simulated components using a stable rule (for example nearest `log(var0)` / variance scale) before summing weights.
-- Renormalize inferred weights over the matched non-null component mass when the null component (`pi0` at `var0 == 0`) is excluded from the comparison.
-
-This is an analysis/plotting workflow over existing `simulate` and `infer` outputs; it does not change numerics contracts.
-
-Reusable script:
-
-```console
-mkdir -p /tmp/mplcfg && MPLCONFIGDIR=/tmp/mplcfg python scripts/plot_component_proportions.py \
-  --truth out/demo.truth.tsv \
-  --infer out/demo.inference.tsv \
-  --output-dir out/sim_compare_plots \
-  --output-prefix component_proportions \
-  --axis-min 0 \
-  --axis-max 1 \
-  --maf-min 1e-3
-```
-
-Script outputs:
-
-- `out/sim_compare_plots/component_proportions.tsv`
-- `out/sim_compare_plots/component_proportions_summary.tsv`
-- `out/sim_compare_plots/component_proportions_vs_maf.png`
-- `out/sim_compare_plots/component_proportions_scatter.png`
-
-To plot all inferred non-null components directly (without collapsing to simulated component IDs), use:
-
-```console
-mkdir -p /tmp/mplcfg && MPLCONFIGDIR=/tmp/mplcfg python scripts/plot_component_proportions.py \
-  --component-mode inferred \
-  --infer out/demo.inference.tsv \
-  --output-dir out/sim_compare_plots \
-  --output-prefix inferred_components \
-  --axis-min 0 \
-  --axis-max 1 \
-  --maf-min 1e-3
-```
-
-This produces:
-
-- `out/sim_compare_plots/inferred_components.tsv`
-- `out/sim_compare_plots/inferred_components_summary.tsv`
-- `out/sim_compare_plots/inferred_components_vs_maf.png`
-
 Python API example:
 
 ```python
@@ -418,23 +358,23 @@ A standalone run records timings only. With `--baseline`, the input checksum,
 MAF grid and solver settings must match. The comparison uses the percentage
 reduction in mean elapsed time. A result below the configured target (20% by
 default) writes a report and exits with code 1. Only comparison reports can be
-evaluated with `scripts/check_release_gate.py --report`. The benchmark remains
+evaluated with `python -m benchmarks.infer_runtime --report benchmarks/results/candidate.json`. The benchmark remains
 optional for CI and releases.
 
 ## CI Gates
 
 Required checks (local and CI must match):
 
-- `uv run --frozen ruff check src tests scripts setup.py`
-- `uv run --frozen ruff format --check src tests scripts setup.py`
-- `uv run --frozen ty check src tests scripts`
+- `uv run --frozen ruff check src tests benchmarks setup.py`
+- `uv run --frozen ruff format --check src tests benchmarks setup.py`
+- `uv run --frozen ty check src tests benchmarks`
 - `uv run --frozen pytest -p no:capture`
 
 Release-readiness quick check:
 
-- `uv run --frozen ruff check src tests scripts setup.py`
-- `uv run --frozen ruff format --check src tests scripts setup.py`
-- `uv run --frozen ty check src tests scripts`
+- `uv run --frozen ruff check src tests benchmarks setup.py`
+- `uv run --frozen ruff format --check src tests benchmarks setup.py`
+- `uv run --frozen ty check src tests benchmarks`
 - `uv run --frozen pytest -p no:capture`
 
 ## License

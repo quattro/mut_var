@@ -12,12 +12,18 @@ import statistics
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from typing import Any, NamedTuple
+from typing import Any, cast, NamedTuple, SupportsFloat
 
 import numpy as np
 import polars as pl
 
 from mut_var import __version__, InferenceConfig, run_inference_pipeline
+from mut_var.types import RESULTS
+
+REQUIRED_FAILURE_STATES = {
+    RESULTS.empty_subset.value,
+    RESULTS.nonfinite_objective.value,
+}
 
 
 class RuntimeBenchmarkConfig(NamedTuple):
@@ -149,14 +155,84 @@ def build_report(config: RuntimeBenchmarkConfig, baseline: dict[str, Any] | None
     return report
 
 
+def evaluate_release_gate_payload(payload: dict[str, object]) -> tuple[bool, list[str]]:
+    """Validate finite comparison metrics, the pass flag and required numerical statuses."""
+    errors: list[str] = []
+
+    comparison = payload.get("comparison")
+    if not isinstance(comparison, dict):
+        return False, ["Report must contain a 'comparison' object."]
+
+    improvement = comparison.get("improvement_percent")
+    threshold = comparison.get("threshold_percent", 20.0)
+    passed = comparison.get("passed")
+
+    try:
+        improvement_value = float(cast("str | SupportsFloat", improvement))
+        threshold_value = float(cast("str | SupportsFloat", threshold))
+        if not math.isfinite(improvement_value) or not math.isfinite(threshold_value):
+            raise ValueError("non-finite comparison metric")
+    except (TypeError, ValueError, OverflowError):
+        errors.append("Comparison metrics must include finite numeric improvement_percent and threshold_percent.")
+        improvement_value = 0.0
+        threshold_value = 20.0
+
+    if improvement_value < threshold_value:
+        errors.append(f"Steady-state improvement {improvement_value:.3f}% is below required {threshold_value:.3f}%.")
+
+    if passed is not True:
+        errors.append("Benchmark report marks comparison.passed as false.")
+
+    available_states = {result.value for result in RESULTS}
+    missing_states = REQUIRED_FAILURE_STATES.difference(available_states)
+    if missing_states:
+        errors.append("Failure status catalog is missing required states: " + ", ".join(sorted(missing_states)))
+
+    return (len(errors) == 0), errors
+
+
+def evaluate_release_gate(report_path: Path) -> tuple[bool, list[str], dict[str, object] | None]:
+    """Read a benchmark report and return the decision, errors and parsed payload."""
+    if not report_path.exists():
+        return False, [f"Benchmark report artifact not found: {report_path}"], None
+
+    try:
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return False, [f"Benchmark report is not valid JSON: {exc}"], None
+
+    if not isinstance(payload, dict):
+        return False, ["Benchmark report root must be an object."], None
+
+    passed, errors = evaluate_release_gate_payload(payload)
+    return passed, errors, payload
+
+
+def _check_report(path: Path) -> int:
+    """Check an existing comparison without running inference again."""
+    passed, errors, _ = evaluate_release_gate(path)
+    print("Release gate decision:", "PASS" if passed else "FAIL")
+    for error in errors:
+        print(f"  - {error}")
+    return 0 if passed else 1
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Write a timing report and return 1 if a requested comparison misses its target."""
+    """Measure inference or check a saved comparison against its release threshold."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--config", type=Path, help="Measure the configured workload.")
+    mode.add_argument("--report", type=Path, help="Check an existing comparison report without rerunning inference.")
+    parser.add_argument("--output", type=Path, help="Destination for a new timing report. Required with --config.")
     parser.add_argument("--baseline", type=Path, help="Prior timing report for the same workload.")
     args = parser.parse_args(argv)
     try:
+        if args.report is not None:
+            if args.output is not None or args.baseline is not None:
+                parser.error("--report cannot be combined with --output or --baseline")
+            return _check_report(args.report)
+        if args.output is None:
+            parser.error("--config requires --output")
         for source in (args.config, args.baseline):
             if source is not None and args.output.exists() and args.output.samefile(source):
                 parser.error("output must be distinct from the config and baseline")

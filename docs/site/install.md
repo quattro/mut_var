@@ -17,9 +17,9 @@ uv sync --locked --extra dev
 Run the same checks used in CI:
 
 ```console
-uv run --frozen ruff check src tests scripts setup.py
-uv run --frozen ruff format --check src tests scripts setup.py
-uv run --frozen ty check src tests scripts
+uv run --frozen ruff check src tests benchmarks setup.py
+uv run --frozen ruff format --check src tests benchmarks setup.py
+uv run --frozen ty check src tests benchmarks
 uv run --frozen pytest -p no:capture
 ```
 

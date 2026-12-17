@@ -3,26 +3,18 @@ import pytest
 
 from mut_var.io import (
     load_inference_arrays,
-    read_sumstats,
     validate_maf_grid,
     validate_numeric_columns,
     validate_required_columns,
     validate_sumstats_domain,
 )
-from tests.helpers import assert_no_traceback
-
-
-def test_read_sumstats_reads_tab_delimited_file(sumstats_valid_path):
-    df = read_sumstats(str(sumstats_valid_path))
-    assert df.shape == (4, 3)
 
 
 def test_load_inference_arrays_reads_validates_and_converts(sumstats_valid_path):
     arrays = load_inference_arrays(str(sumstats_valid_path), "effect_allele_frequency", "beta", "standard_error")
 
-    assert arrays.af.shape == (4,)
-    assert arrays.beta_hat.shape == (4,)
-    assert arrays.s2.shape == (4,)
+    assert arrays.af.tolist() == pytest.approx([0.1, 0.2, 0.3, 0.4])
+    assert arrays.beta_hat.tolist() == pytest.approx([0.02, -0.03, 0.01, 0.04])
     assert arrays.s2.tolist() == pytest.approx([0.0016, 0.0009, 0.0025, 0.0004])
 
 
@@ -58,10 +50,6 @@ def test_validate_numeric_columns_rejects_non_numeric_values():
 def test_validate_numeric_columns_rejects_invalid_fixture(sumstats_invalid_df):
     with pytest.raises(ValueError):
         validate_numeric_columns(sumstats_invalid_df, "effect_allele_frequency", "beta", "standard_error")
-
-
-def test_assert_no_traceback_helper():
-    assert_no_traceback("validation failed: missing column")
 
 
 @pytest.mark.parametrize(

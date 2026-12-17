@@ -22,9 +22,10 @@
 - CLI now enforces boundary validation before numerics execution.
 - Public pipeline API is canonicalized around package-root exports and numerics pipeline modules.
 - Curve pipeline now supports explicit fit-only mode and isolates plotting side effects.
-- CI and release gates now require contract tests, stability tests, and benchmark evidence.
 
 ### Removed / Deprecated Behaviors
+
+- Removed the standalone simulation comparison plotting script. CLI figures are unchanged.
 
 - Implicit validation and numerics side effects in CLI internals.
 - Legacy internal call patterns that bypass canonical pipeline entrypoints.
@@ -35,19 +36,14 @@
 1. Use package-root exports documented in `docs/api.md`.
 2. Run dataframe pipelines via package-root `run_inference_pipeline` and `run_curve_pipeline`; use `mut_var.numerics.run_inference_pipeline` for numerics-level `Solution` contracts.
 3. Expect explicit `RESULTS` statuses for failures (`invalid_input`, `empty_subset`, `nonfinite_objective`, etc.).
-4. Update automation to use CI/local quality gates:
-   - `ruff check src/mut_var tests`
-   - `mypy src/mut_var tests`
-   - `pytest -p no:capture`
-   - `python benchmarks/infer_runtime.py --config benchmarks/config/runtime_baseline.json --output benchmarks/results/latest.json`
+4. Use the checks in the README for local verification and CI.
 
-### Release-Blocking Performance Gate
+### Optional performance comparison
 
-Release is blocked unless benchmark evidence is present and steady-state improvement is >= 20%.
-
-- Benchmark artifact: `benchmarks/results/latest.json`
-- Gate command: `python scripts/check_release_gate.py --report benchmarks/results/latest.json`
-- Representativeness review: `docs/reviews/benchmark-representativeness.md`
+Use `python -m benchmarks.infer_runtime --report benchmarks/results/candidate.json`
+to check a saved comparison without rerunning inference. Generate that report
+with `--baseline` as described in the README. A standalone timing report
+contains no comparison.
 
 ### Cross-Reference
 

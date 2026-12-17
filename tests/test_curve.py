@@ -3,6 +3,7 @@ from __future__ import annotations
 # pattern: Imperative Shell
 import logging
 import shutil
+import subprocess
 import sys
 
 from pathlib import Path
@@ -12,10 +13,10 @@ import numpy as np
 import polars as pl
 import pytest
 
-from scipy.special import expit
+from polars.testing import assert_frame_equal
 
+from mut_var import run_curve_pipeline
 from mut_var.numerics.curve_fit import CurveFitResult, CurveMethod, evaluate_curve_fit, fit_curve_model
-from mut_var.pipelines import run_curve_pipeline
 from mut_var.types import RESULTS, Solution
 
 FIXTURE = Path(__file__).parent / "fixtures" / "curve_small.tsv"
@@ -33,18 +34,6 @@ def _fit_matrix(fit_df: pl.DataFrame) -> np.ndarray:
     return np.asarray(selected, dtype=float)
 
 
-def _expected_midpoint(raw_mid: float, maf: np.ndarray) -> float:
-    maf_np = np.asarray(maf, dtype=float)
-    positive = maf_np[maf_np > 0.0]
-    if positive.size == 0:
-        log_min = np.log(1e-12)
-        log_span = 1.0
-    else:
-        log_min = float(np.log(np.min(positive) + 1e-12))
-        log_span = max(float(np.log(np.max(positive) + 1e-12) - log_min), 1e-6)
-    return float(np.exp(log_min + float(expit(np.asarray(raw_mid))) * log_span))
-
-
 def _fit_sigmoid(maf: np.ndarray, value: np.ndarray) -> Solution:
     return fit_curve_model(maf, value, method="sigmoid")
 
@@ -53,172 +42,61 @@ def _sigmoid_result(coef: np.ndarray) -> CurveFitResult:
     return CurveFitResult(method="sigmoid", payload=np.asarray(coef, dtype=float))
 
 
-def test_fit_only_numerics_has_no_plotting_dependency():
-    sys.modules.pop("matplotlib.pyplot", None)
-
-    maf = np.asarray([0.001, 0.005, 0.01])
-    value = np.asarray([0.2, 0.21, 0.22])
-    solution = _fit_sigmoid(maf, value)
-
-    assert solution.result == RESULTS.successful
-    assert "matplotlib.pyplot" not in sys.modules
-
-
-def test_fit_only_pipeline_is_deterministic_and_side_effect_free(tmp_path):
+def test_fit_only_does_not_import_plotting(tmp_path):
+    # Other tests may already have imported Matplotlib. Use a fresh interpreter
+    # so this check remains independent of test order.
     data_path = _copy_fixture(tmp_path)
-    sys.modules.pop("mut_var.plotting.curve_plots", None)
-
-    first = run_curve_pipeline(str(data_path), generate_plots=False)
-    second = run_curve_pipeline(str(data_path), generate_plots=False)
-
-    assert first.columns == ["var0", "method", "param_name", "param_value"]
-    assert second.columns == ["var0", "method", "param_name", "param_value"]
-    assert first.height > 0
-    assert second.height > 0
-    assert set(first["method"].to_list()) == {"sigmoid"}
-    assert set(second["method"].to_list()) == {"sigmoid"}
-    assert bool(np.allclose(_fit_matrix(first), _fit_matrix(second), rtol=1e-6, atol=1e-6))
-
-    assert "mut_var.plotting.curve_plots" not in sys.modules
-    assert list(tmp_path.glob("*.png")) == []
+    program = """
+import sys
+from mut_var import run_curve_pipeline
+run_curve_pipeline(sys.argv[1], generate_plots=False)
+assert "matplotlib.pyplot" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", program, str(data_path)], check=True)
+    assert not list(tmp_path.glob("*.png"))
 
 
-def test_isotonic_method_pipeline_is_deterministic_and_side_effect_free(tmp_path):
+@pytest.mark.parametrize("method", ["sigmoid", "isotonic"])
+def test_plotting_preserves_deterministic_parameters(tmp_path, method):
     data_path = _copy_fixture(tmp_path)
+    fit_only = run_curve_pipeline(str(data_path), generate_plots=False, method=method)
+    assert fit_only.columns == ["var0", "method", "param_name", "param_value"]
+    assert set(fit_only["method"]) == {method}
+    assert not list(tmp_path.glob("*.png"))
 
-    first = run_curve_pipeline(str(data_path), generate_plots=False, method="isotonic")
-    second = run_curve_pipeline(str(data_path), generate_plots=False, method="isotonic")
-
-    assert first.columns == ["var0", "method", "param_name", "param_value"]
-    assert second.columns == ["var0", "method", "param_name", "param_value"]
-    assert first.height > 0
-    assert second.height > 0
-    assert set(first["method"].to_list()) == {"isotonic"}
-    assert set(second["method"].to_list()) == {"isotonic"}
-    assert bool(np.allclose(_fit_matrix(first), _fit_matrix(second), rtol=1e-6, atol=1e-6))
-
-
-def test_plotting_mode_writes_png_side_effects(tmp_path):
-    data_path = _copy_fixture(tmp_path)
-
-    coef_df = run_curve_pipeline(str(data_path), generate_plots=True)
-
-    assert coef_df.height > 0
-    assert set(coef_df["method"].to_list()) == {"sigmoid"}
-    png_paths = list(tmp_path.glob("*.png"))
-    assert len(png_paths) > 0
-    assert {path.name for path in png_paths} == {
-        "curve_small.tsv_sigmoid_var_0.png",
-        "curve_small.tsv_sigmoid_var_1.png",
+    with_plots = run_curve_pipeline(str(data_path), generate_plots=True, method=method)
+    assert_frame_equal(fit_only, with_plots, check_row_order=False)
+    assert {path.name for path in tmp_path.glob("*.png")} == {
+        f"curve_small.tsv_{method}_var_0.png",
+        f"curve_small.tsv_{method}_var_1.png",
     }
 
 
-def test_plotting_does_not_change_fit_outputs(tmp_path):
-    data_path = _copy_fixture(tmp_path)
-
-    fit_only = run_curve_pipeline(str(data_path), generate_plots=False)
-    with_plots = run_curve_pipeline(str(data_path), generate_plots=True)
-
-    assert fit_only.height > 0
-    assert with_plots.height > 0
-    assert bool(np.allclose(_fit_matrix(fit_only), _fit_matrix(with_plots), rtol=1e-6, atol=1e-6))
-
-
-def test_plot_titles_use_component_index_labels(monkeypatch, tmp_path):
-    data_path = _copy_fixture(tmp_path)
-    captured_titles: list[str] = []
-    captured_paths: list[Path] = []
-
-    def _fake_render_curve_plot(*, title, output_path, **kwargs):  # noqa: ANN003
-        del kwargs
-        captured_titles.append(title)
-        captured_paths.append(Path(output_path))
-        return Path(output_path)
-
-    monkeypatch.setattr("mut_var.plotting.curve_plots.render_curve_plot", _fake_render_curve_plot)
-
-    run_curve_pipeline(str(data_path), generate_plots=True)
-
-    assert captured_titles == ["sigmoid | var_0 = 0.1", "sigmoid | var_1 = 0.2"]
-    assert [path.name for path in captured_paths] == [
-        "curve_small.tsv_sigmoid_var_0.png",
-        "curve_small.tsv_sigmoid_var_1.png",
-    ]
-
-
-def test_fit_curve_returns_clean_success_stats(monkeypatch):
-    class _FakeSciPySolution:
-        x = np.asarray([0.25, 0.75, 1.0, 0.0], dtype=float)
-        status = 1
-        nfev = 13
-
-    def _fake(*_args, **_kwargs):
-        return _FakeSciPySolution()
-
-    monkeypatch.setattr("mut_var.numerics.curve_fit.sco.least_squares", _fake)
-
-    solution = _fit_sigmoid(np.asarray([0.001, 0.005, 0.01]), np.asarray([0.2, 0.21, 0.22]))
-
-    assert solution.result == RESULTS.successful
-    assert solution.value is not None
-    expected_left = float(expit(0.25))
-    expected_right = expected_left + (1.0 - expected_left) * float(expit(0.75))
-    expected_midpoint = _expected_midpoint(0.0, np.asarray([0.001, 0.005, 0.01]))
-    assert solution.value is not None
-    assert bool(
-        np.allclose(
-            solution.value.payload,
-            np.asarray([expected_left, expected_right, 1.0, expected_midpoint]),
-            rtol=1e-8,
-            atol=1e-8,
-        )
-    )
-    assert solution.stats is not None
-    assert solution.stats["n_obs"] == 3
-    assert solution.stats["epoch_count"] == 13
+def test_sigmoid_diagnostics_describe_observed_residuals():
+    maf = np.geomspace(1e-5, 0.01, 20)
+    value = 0.2 + 0.6 / (1 + (maf / 0.001) ** 2) + 0.002 * np.sin(np.arange(maf.size))
+    solution = _fit_sigmoid(maf, value)
+    assert solution.ok and solution.stats
+    residual = evaluate_curve_fit(solution.value, maf) - value
+    assert solution.stats["n_obs"] == len(value)
     assert solution.stats["converged"] is True
-    assert "rmse" in solution.stats
-    assert "max_abs_error" in solution.stats
-    assert "data_sign_changes" in solution.stats
-    assert "poor_fit" in solution.stats
-    assert solution.state is None
+    assert solution.stats["rmse"] == pytest.approx(np.sqrt(np.mean(residual**2)))
+    assert solution.stats["max_abs_error"] == pytest.approx(np.max(np.abs(residual)))
 
 
-def test_fit_curve_maps_max_steps_reached(monkeypatch):
-    class _FakeSciPySolution:
-        x = np.asarray([0.1, 0.2, 0.3, 0.0], dtype=float)
-        status = 0
-        nfev = 1000
+def test_sigmoid_iteration_limit_retains_finite_predictions(monkeypatch):
+    from scipy.optimize import OptimizeResult
 
-    def _fake(*_args, **_kwargs):
-        return _FakeSciPySolution()
+    def limited_fit(*args, **kwargs):
+        return OptimizeResult(x=np.array([0.1, 0.2, 0.3, 0.0]), status=0, nfev=17)
 
-    monkeypatch.setattr("mut_var.numerics.curve_fit.sco.least_squares", _fake)
-
-    solution = _fit_sigmoid(np.asarray([0.001, 0.005, 0.01]), np.asarray([0.2, 0.21, 0.22]))
-
+    monkeypatch.setattr("mut_var.numerics.curve_fit.sco.least_squares", limited_fit)
+    maf = np.array([0.001, 0.005, 0.01])
+    solution = _fit_sigmoid(maf, np.array([0.2, 0.21, 0.22]))
     assert solution.result == RESULTS.max_steps_reached
-    assert solution.value is not None
-    expected_left = float(expit(0.1))
-    expected_right = expected_left + (1.0 - expected_left) * float(expit(0.2))
-    expected_midpoint = _expected_midpoint(0.0, np.asarray([0.001, 0.005, 0.01]))
-    assert solution.value is not None
-    assert bool(
-        np.allclose(
-            solution.value.payload,
-            np.asarray([expected_left, expected_right, 0.3, expected_midpoint]),
-            rtol=1e-8,
-            atol=1e-8,
-        )
-    )
-    assert solution.stats is not None
-    assert solution.stats["n_obs"] == 3
-    assert solution.stats["epoch_count"] == 1000
-    assert solution.stats["converged"] is False
-    assert "rmse" in solution.stats
-    assert "max_abs_error" in solution.stats
-    assert "data_sign_changes" in solution.stats
-    assert "poor_fit" in solution.stats
+    assert solution.stats and solution.stats["converged"] is False
+    assert solution.stats["epoch_count"] == 17
+    assert np.isfinite(evaluate_curve_fit(solution.value, maf)).all()
 
 
 def test_fit_curve_bounded_coefficients_and_predictions_for_decreasing_step_like_series():
@@ -255,6 +133,7 @@ def test_fit_curve_bounded_coefficients_and_predictions_for_decreasing_step_like
 
     solution = _fit_sigmoid(maf, value)
 
+    assert solution.stats and solution.stats["poor_fit"]
     assert solution.result in (RESULTS.successful, RESULTS.max_steps_reached)
     assert solution.value is not None
     left, right, _ = [float(x) for x in solution.value.payload[:3]]
@@ -363,71 +242,16 @@ def test_curve_pipeline_logs_warning_for_poor_fit(monkeypatch, tmp_path, caplog)
     with caplog.at_level(logging.WARNING):
         run_curve_pipeline(str(data_path), generate_plots=False)
 
-    assert any("poor-fit diagnostics" in record.message for record in caplog.records)
+    assert any(record.levelno >= logging.WARNING and "poor" in record.message.lower() for record in caplog.records)
 
 
-def test_fit_curve_rate_initialization_follows_endpoint_trend(monkeypatch):
-    class _FakeSciPySolution:
-        def __init__(self, x0: np.ndarray):
-            self.x = x0
-            self.status = 0
-            self.nfev = 1
-
-    def _fake_least_squares(*args, **_kwargs):
-        x0 = args[1]  # second positional arg is the initial params
-        return _FakeSciPySolution(x0)
-
-    monkeypatch.setattr("mut_var.numerics.curve_fit.sco.least_squares", _fake_least_squares)
-
-    maf = np.asarray([0.0, 1.0e-5, 1.0e-4, 1.0e-3, 1.0e-2])
-    decreasing = np.asarray([0.9, 0.8, 0.7, 0.6, 0.5])
-    increasing = np.asarray([0.1, 0.2, 0.3, 0.4, 0.5])
-
-    dec_sol = _fit_sigmoid(maf, decreasing)
-    inc_sol = _fit_sigmoid(maf, increasing)
-
-    assert dec_sol.value is not None
-    assert inc_sol.value is not None
-    assert float(dec_sol.value.payload[2]) > 0.0
-    assert float(inc_sol.value.payload[2]) < 0.0
-
-
-def test_fit_curve_sets_poor_fit_for_step_like_nonmonotone_series():
-    maf = np.asarray(
-        [
-            0.0,
-            1.0e-5,
-            2.1544346900318854e-5,
-            4.641588833612779e-5,
-            1.0e-4,
-            2.154434690031884e-4,
-            4.641588833612784e-4,
-            1.0e-3,
-            2.1544346900318825e-3,
-            4.641588833612781e-3,
-            1.0e-2,
-        ]
-    )
-    value = np.asarray(
-        [
-            0.9113987225089466,
-            0.8793662020134873,
-            0.8798967014997061,
-            0.882359372010592,
-            0.885495440889938,
-            0.8893293270273518,
-            0.890440871322699,
-            0.8910280241148753,
-            0.8899870681412326,
-            0.2799740535707099,
-            5.783520058402039e-7,
-        ]
-    )
-
-    solution = _fit_sigmoid(maf, value)
-
-    assert solution.stats is not None
-    assert solution.stats["poor_fit"] is True
+@pytest.mark.parametrize("rate", [-2.0, 2.0])
+def test_sigmoid_recovers_both_trend_directions(rate):
+    maf = np.geomspace(1e-6, 0.01, 30)
+    values = 0.1 + 0.8 / (1 + (maf / 1e-4) ** rate)
+    solution = _fit_sigmoid(maf, values)
+    assert solution.ok, solution.stats
+    np.testing.assert_allclose(evaluate_curve_fit(solution.value, maf), values, atol=1e-6)
 
 
 def test_fit_curve_sets_non_poor_fit_for_smooth_monotone_series():

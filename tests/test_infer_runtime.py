@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from benchmarks import infer_runtime as benchmark
-from scripts.check_release_gate import evaluate_release_gate
 
 CONFIG = Path(__file__).resolve().parents[1] / "benchmarks/config/runtime_baseline.json"
 
@@ -42,7 +41,7 @@ def test_saved_comparison_excludes_first_run(tmp_path, monkeypatch, duration, pa
     comparison = json.loads(candidate.read_text())["comparison"]
     assert comparison["baseline_seconds"] == 10
     assert comparison["improvement_percent"] == (10 - duration) * 10
-    assert evaluate_release_gate(candidate)[0] is passed
+    assert benchmark.evaluate_release_gate(candidate)[0] is passed
 
 
 def test_comparison_rejects_changed_data_and_invalid_timings():

@@ -34,7 +34,7 @@ jobs:
         run: |
           uv venv /tmp/mutvar-sdist-smoke --python 3.12
           uv pip install --python /tmp/mutvar-sdist-smoke dist/*.tar.gz
-          /tmp/mutvar-sdist-smoke/bin/python scripts/smoke_test.py
+          /tmp/mutvar-sdist-smoke/bin/python tests/smoke_test.py
       - uses: actions/upload-artifact@v7.0.1
         with:
           name: dist-sdist

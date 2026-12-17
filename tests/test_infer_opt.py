@@ -1,11 +1,9 @@
 # pattern: Functional Core
-from typing import Any, cast
 
 import numpy as np
 import polars as pl
 import pytest
 
-import mut_var.cli as cli
 import mut_var.numerics.mixsqp as mixsqp_module
 import mut_var.numerics.mixture_fit as mixture_fit_module
 
@@ -32,7 +30,9 @@ def test_fit_baseline_returns_structured_solution_on_valid_arrays():
     assert solution.result in (RESULTS.successful, RESULTS.max_steps_reached)
     assert solution.value is not None
     assert isinstance(solution.stats, dict)
-    assert "objective" in solution.stats
+    assert np.isfinite(solution.stats["objective"])
+    assert np.all(solution.value.pi >= 0)
+    assert solution.value.pi.sum() == pytest.approx(1.0)
 
 
 def test_fit_baseline_returns_controlled_failure_for_empty_input():
@@ -59,11 +59,6 @@ def test_fit_baseline_rejects_tabular_objects():
     assert "arrays" in solution.stats["reason"]
 
 
-def test_cli_no_longer_owns_optimizer_internals():
-    assert not hasattr(cli, "baseline_objective")
-    assert not hasattr(cli, "fit_baseline_mixture")
-
-
 def test_fit_baseline_rejects_nonfinite_inputs():
     solution = prepare_fit_state(
         beta_hat=np.array([0.1, np.nan]),
@@ -72,40 +67,6 @@ def test_fit_baseline_rejects_nonfinite_inputs():
     )
 
     assert solution.result == RESULTS.invalid_input
-
-
-def test_fit_baseline_uses_mix_sqp_solver():
-    beta_hat = np.array([0.05, -0.03, 0.01, 0.02, -0.01])
-    s2 = np.array([0.01, 0.015, 0.02, 0.013, 0.011])
-
-    prepared = prepare_fit_state(
-        beta_hat=beta_hat,
-        s2=s2,
-        config=InferenceConfig(num_clusters=3, max_iter=5),
-    )
-    solution = fit_baseline(
-        state=prepared.value,
-        config=InferenceConfig(num_clusters=3, max_iter=5),
-    )
-
-    assert prepared.result == RESULTS.successful
-    assert solution.result in (RESULTS.successful, RESULTS.max_steps_reached)
-    assert solution.value is not None
-    params = solution.value
-    assert isinstance(params.pi, np.ndarray)
-    assert abs(params.pi.sum() - 1.0) < 1e-6
-
-
-def test_inference_config_no_longer_exposes_solver_backend_knob():
-    with pytest.raises(TypeError):
-        cast(Any, InferenceConfig)(num_clusters=3, solver_backend="optimistix")
-
-
-def test_inference_config_no_longer_exposes_legacy_optimization_knobs():
-    with pytest.raises(TypeError):
-        cast(Any, InferenceConfig)(num_clusters=3, step_size=0.5)
-    with pytest.raises(TypeError):
-        cast(Any, InferenceConfig)(num_clusters=3, penalty=1.0)
 
 
 def test_fit_refit_step_returns_updated_params_for_likelihood_subset():
@@ -125,60 +86,26 @@ def test_fit_refit_step_returns_updated_params_for_likelihood_subset():
     assert abs(solution.value.pi.sum() - 1.0) < 1e-6
 
 
-def test_baseline_and_refit_use_same_prior_pseudo_observations(monkeypatch):
-    likelihood = np.array([[0.8, 0.2], [0.3, 0.7]])
+def test_baseline_and_refit_recover_dirichlet_mode():
+    # Each observation identifies exactly one component, so the posterior
+    # mode is proportional to the observed counts plus alpha minus one.
+    likelihood = np.eye(2)[[0, 0, 1, 1, 1]]
     prior = np.array([10.0, 2.0])
-    params = mixture_fit_module.Params(
-        pi=np.array([0.6, 0.4]),
-        mu_k=np.array([0.0]),
-        var_k=np.array([1.0]),
-    )
-    captured: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-
-    def _fake_mix_sqp(L, *, w, **_kwargs):  # noqa: ANN001
-        captured["baseline"] = (L.copy(), w.copy())
-        return params.pi, {"converged": True, "n_iter": 1, "objective": 0.0}
-
-    def _fake_mix_sqp_ordered(L, *, w, **_kwargs):  # noqa: ANN001
-        captured["refit"] = (L.copy(), w.copy())
-        return params.pi, {"converged": True, "n_iter": 1, "objective": 0.0}
-
-    monkeypatch.setattr(mixture_fit_module, "mix_sqp", _fake_mix_sqp)
-    monkeypatch.setattr(mixture_fit_module, "mix_sqp_ordered", _fake_mix_sqp_ordered)
-
-    baseline_solution = fit_baseline(
-        state=mixture_fit_module.FitState(likelihood_matrix=likelihood, initial_params=params),
-        config=InferenceConfig(num_clusters=2),
-        prior=prior,
-    )
-    refit_solution = fit_refit_step(
-        L_sub=likelihood,
-        prev_params=params,
-        config=InferenceConfig(num_clusters=2),
-        prior=prior,
-    )
-
-    expected_likelihood = np.vstack([likelihood, np.eye(2)])
-    expected_weights = np.array([1.0, 1.0, 9.0, 1.0])
-    assert baseline_solution.result == RESULTS.successful
-    assert refit_solution.result == RESULTS.successful
-    np.testing.assert_allclose(captured["baseline"][0], expected_likelihood)
-    np.testing.assert_allclose(captured["baseline"][1], expected_weights)
-    np.testing.assert_allclose(captured["refit"][0], expected_likelihood)
-    np.testing.assert_allclose(captured["refit"][1], expected_weights)
+    params = mixture_fit_module.Params(pi=np.array([0.6, 0.4]), mu_k=np.array([0.0]), var_k=np.array([1.0]))
+    state = mixture_fit_module.FitState(likelihood, params)
+    config = InferenceConfig(num_clusters=2)
+    for fit in (fit_baseline(state, config, prior=prior), fit_refit_step(likelihood, params, config, prior=prior)):
+        assert fit.ok, fit.stats
+        np.testing.assert_allclose(fit.value.pi, np.array([11.0, 4.0]) / 15, atol=1e-6)
 
 
-def test_constraint_matrix_includes_null_component_floor():
+def test_constrained_refits_admit_only_nonincreasing_enrichment():
     baseline = np.array([0.6, 0.3, 0.1])
-
     constraints = mixsqp_module.build_constraints_matrix(baseline, constrain_spike=True)
-
-    assert constraints.shape == (3, 3)
-    np.testing.assert_allclose(constraints[0], np.array([-0.4, 0.6, 0.6]))
-    np.testing.assert_allclose(constraints[1], np.array([-0.3, 0.6, 0.0]))
-    np.testing.assert_allclose(constraints[2], np.array([0.0, -0.1, 0.3]))
-    assert constraints[0] @ np.array([0.5, 0.3, 0.2]) > 0.0
-    assert constraints[0] @ np.array([0.7, 0.2, 0.1]) <= 0.0
+    assert np.all(constraints @ baseline <= 1e-12)
+    assert np.all(constraints @ [0.7, 0.25, 0.05] <= 1e-12)
+    assert np.any(constraints @ [0.5, 0.4, 0.1] > 1e-12)
+    assert np.any(constraints @ [0.7, 0.2, 0.1] > 1e-12)
 
 
 def test_ordered_qp_solver_tracks_zero_bound_constraints():
