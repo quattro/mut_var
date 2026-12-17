@@ -10,14 +10,12 @@ import numpy as np
 import polars as pl
 
 from mut_var.numerics import JointCurveMethod
-from mut_var.pipelines.artifacts import InferenceArrays
 
 
 def _run_loco(
-    arrays: InferenceArrays,
     chrom: np.ndarray,
     reference: pl.DataFrame,
-    infer: Callable[[InferenceArrays], tuple[pl.DataFrame, dict]],
+    infer: Callable[[np.ndarray], tuple[pl.DataFrame, dict]],
     estimate: Callable[[pl.DataFrame, JointCurveMethod, bool], dict],
     log: logging.Logger,
 ) -> pl.DataFrame:
@@ -29,7 +27,7 @@ def _run_loco(
         log.info("LOCO: excluding chr%d (%d variants)", c, len(mask) - retained)
         error = None
         try:
-            frame, stats = infer(InferenceArrays(*(col[mask] for col in arrays)))
+            frame, stats = infer(mask)
         except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError) as exc:
             error = str(exc) or type(exc).__name__
         for ref in reference.iter_rows(named=True):

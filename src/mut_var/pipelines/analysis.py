@@ -256,7 +256,8 @@ def run_analysis_pipeline(
     - `mutation_rate`, `phenotypic_variance`: Required haploid rate and optional phenotype variance.
     - `methods`, `fix_singletons`: Joint models and optional singleton constraint.
     - `chr_col`, `chr_from_var_id`: Direct chromosome or colon-delimited ID column. Either filters to autosomes.
-    - `loco`: Sequential leave-one-chromosome-out influence analysis. Requires chromosome information.
+    - `loco`: Refit weights and curves per chromosome deletion on the full fit’s retained variance grid.
+      Requires chromosome information.
     - `lowest`, `highest`, `num_breaks`, `config`: Inference grid and optimization settings.
     - `log`: Optional workflow logger.
 
@@ -285,19 +286,28 @@ def run_analysis_pipeline(
     if loco and (chrom is None or chrom.min() == chrom.max()):
         raise ValueError("LOCO needs at least two retained chromosomes")
 
-    def infer(subset: InferenceArrays):
-        """Recompute the data-dependent grid for each input subset."""
-        return _infer_arrays(subset, cfg, lowest, highest, num_breaks, logger)
-
-    frame, stats = infer(arrays)
+    frame, stats, state = _infer_arrays(arrays, cfg, lowest, highest, num_breaks, logger)
+    if not loco:
+        del state
     stats.update(n_input=total, n_retained=len(arrays.af), n_excluded=total - len(arrays.af), config=cfg._asdict())
     result = _fit_models(frame, methods, fix_singletons, mutation_rate, phenotypic_variance, logger, stats)
     if loco and chrom is not None:
+        result.metadata["loco_variance_grid"] = "full_data_retained"
+
+        def infer(mask: np.ndarray):
+            """Reuse the same retained columns, omitting only the held-out rows."""
+            subset = InferenceArrays(*(col[mask] for col in arrays))
+            fixed = state._replace(likelihood_matrix=state.likelihood_matrix[mask])
+            table, diagnostics, _ = _infer_arrays(subset, cfg, lowest, highest, num_breaks, logger, fixed)
+            return table, diagnostics
 
         def estimate(df: pl.DataFrame, method: JointCurveMethod, converged: bool):
             """Return one model summary for the current chromosome deletion."""
-            fit = _fit_joint(df, method, fix_singletons, logger)
+            # A component absent at every threshold contributes zero to the moment.
+            # Its selection parameter is unidentified, so omit it only for curve fitting.
+            active = df.filter(pl.col("value").max().over("var0") > 0)
+            fit = _fit_joint(active, method, fix_singletons, logger)
             return _summarize_fit(fit, mutation_rate, phenotypic_variance, converged).summary.row(0, named=True)
 
-        result = result._replace(loco=_run_loco(arrays, chrom, result.summary, infer, estimate, logger))
+        result = result._replace(loco=_run_loco(chrom, result.summary, infer, estimate, logger))
     return result

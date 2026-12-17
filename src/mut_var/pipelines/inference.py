@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from collections.abc import Callable
-from typing import Any, Mapping, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
 import numpy as np
 import polars as pl
@@ -23,7 +23,7 @@ from mut_var.pipelines.artifacts import InferenceArrays
 from mut_var.types import InferenceConfig, RESULTS, Solution
 
 if TYPE_CHECKING:
-    from mut_var.numerics.mixture_fit import Params
+    from mut_var.numerics.mixture_fit import FitState, Params
 
 
 def _filter_components(params: Params, threshold: float) -> tuple[Params, np.ndarray]:
@@ -95,18 +95,13 @@ def _reason_from_solution(solution: Solution) -> str:
     return f"inference failed with status '{solution.result.value}'."
 
 
-def _payload_from_solution(solution: Solution) -> Mapping[str, object]:
-    """Map solver failures to pipeline exceptions and unpack a usable inference payload."""
+def _check_fit(solution: Solution) -> None:
+    """Translate unrecoverable numerical failures to pipeline exceptions."""
     if solution.result not in (RESULTS.successful, RESULTS.max_steps_reached):
         reason = _reason_from_solution(solution)
         if solution.result in (RESULTS.invalid_input, RESULTS.empty_subset):
             raise ValueError(reason)
         raise RuntimeError(reason)
-
-    if not isinstance(solution.value, Mapping):
-        raise ValueError("inference payload must be a mapping.")
-
-    return solution.value
 
 
 def _solver_debug_callback(
@@ -264,7 +259,7 @@ def run_inference_pipeline(
 
     workflow_log.info("inference pipeline: validating input data")
     arrays, _, total = _load_observations(path, af_col, beta_col, se_col, chr_col, chr_from_var_id, workflow_log)
-    frame, stats = _infer_arrays(arrays, inference_config, lowest, highest, num_breaks, workflow_log)
+    frame, stats, _ = _infer_arrays(arrays, inference_config, lowest, highest, num_breaks, workflow_log)
     if diagnostics is not None:
         diagnostics.update(stats, n_input=total, n_retained=len(arrays.af), n_excluded=total - len(arrays.af))
     return frame
@@ -277,8 +272,9 @@ def _infer_arrays(
     highest: float,
     num_breaks: int,
     workflow_log: logging.Logger,
-) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Fit a validated subset, recomputing its component grid and default MAF floor."""
+    fixed_state: FitState | None = None,
+) -> tuple[pl.DataFrame, dict[str, Any], FitState]:
+    """Fit a subset and return its retained likelihoods for optional fixed-grid deletions."""
 
     if lowest is None:
         # Auto-derive the grid floor from the observed MAF distribution so the
@@ -308,91 +304,59 @@ def _infer_arrays(
     maf_masks = build_maf_masks(arrays.af, maf_grid)
 
     workflow_log.info("inference pipeline: starting numerics")
-    workflow_log.info("inference pipeline: preparing fit state")
-    fit_state_solution = mixture_fit_module.prepare_fit_state(
-        beta_hat=arrays.beta_hat,
-        s2=arrays.s2,
-        config=inference_config,
-    )
-    workflow_log.info(
-        "inference pipeline: fit state prepared with result '%s'",
-        fit_state_solution.result.value,
-    )
-
-    if fit_state_solution.result != RESULTS.successful:
-        solution = fit_state_solution
+    if fixed_state is None:
+        prepared = mixture_fit_module.prepare_fit_state(beta_hat=arrays.beta_hat, s2=arrays.s2, config=inference_config)
+        _check_fit(prepared)
+        fit_state = prepared.value
+        prepare_stats = prepared.stats
     else:
-        fit_state = fit_state_solution.value
-        workflow_log.info("inference pipeline: fitting baseline model with config %s", inference_config)
-        baseline_prior = np.ones(fit_state.initial_params.pi.shape[0], dtype=float)
-        baseline_prior[0] = 10.0
-        baseline_solution = mixture_fit_module.fit_baseline(
-            state=fit_state,
-            config=inference_config,
-            verbose=_solver_debug_callback(workflow_log, "baseline"),
-            prior=baseline_prior,
-        )
-        workflow_log.info(
-            "inference pipeline: baseline fit completed with result '%s'",
-            baseline_solution.result.value,
-        )
+        fit_state = fixed_state
+        prepare_stats = {"num_observations": len(arrays.af), "num_components": len(fit_state.initial_params.pi)}
 
-        if baseline_solution.result == RESULTS.max_steps_reached:
-            _warn_iteration_limit(workflow_log, "baseline", baseline_solution)
-        if not is_recoverable_result(baseline_solution.result):
-            solution = baseline_solution
-        else:
-            workflow_log.info("inference pipeline: filtering baseline components")
-            filtered_baseline, keep = _filter_components(baseline_solution.value, inference_config.filter_threshold)
-            workflow_log.info("inference pipeline: %d / %d remain", int(keep.sum()), int(keep.shape[0]))
-            filtered_likelihood = mixture_fit_module._filtered_likelihood_matrix(
-                fit_state.likelihood_matrix, keep, filtered_baseline, arrays.beta_hat, arrays.s2
-            )
-            filtered_prior = baseline_prior[keep]
-
-            workflow_log.info("inference pipeline: fitting refit grid")
-            refit_solution = _run_refit_grid(
-                filtered_likelihood,
-                maf_masks,
-                maf_grid,
-                filtered_baseline,
-                inference_config,
-                workflow_log,
-                prior=filtered_prior,
-            )
-            workflow_log.info(
-                "inference pipeline: refit grid completed with result '%s'",
-                refit_solution.result.value,
-            )
-
-            if not is_recoverable_result(refit_solution.result):
-                solution = refit_solution
-            else:
-                workflow_log.info("inference pipeline: building numerics payload")
-                models = refit_solution.value
-                solution = Solution(
-                    value=_build_long_payload(models, maf_grid=maf_grid, af=arrays.af),
-                    result=merge_recoverable_results(baseline_solution.result, refit_solution.result),
-                    stats={
-                        "num_models": len(models),
-                        "num_components": int(models[0].pi.shape[0]),
-                        "component_keep_mask": keep.tolist(),
-                        "prepare": fit_state_solution.stats,
-                        "baseline": baseline_solution.stats,
-                        "refit": refit_solution.stats,
-                    },
-                )
-
-    workflow_log.info(
-        "inference pipeline: numerics completed with result '%s'",
-        solution.result.value,
+    workflow_log.info("inference pipeline: fitting baseline model with config %s", inference_config)
+    baseline_prior = np.ones(len(fit_state.initial_params.pi), dtype=float)
+    baseline_prior[0] = 10.0
+    baseline = mixture_fit_module.fit_baseline(
+        state=fit_state,
+        config=inference_config,
+        verbose=_solver_debug_callback(workflow_log, "baseline"),
+        prior=baseline_prior,
     )
+    _check_fit(baseline)
+    if baseline.result == RESULTS.max_steps_reached:
+        _warn_iteration_limit(workflow_log, "baseline", baseline)
 
-    workflow_log.info("inference pipeline: preparing output dataframe")
-    output_payload = _payload_from_solution(solution)
-    result_df = payload_to_long_dataframe(output_payload)
-    workflow_log.info("inference pipeline: output dataframe prepared (%d rows)", result_df.height)
-    return result_df, dict(solution.stats or {}, converged=solution.ok, maf_grid=maf_grid.tolist())
+    if fixed_state is None:
+        params, keep = _filter_components(baseline.value, inference_config.filter_threshold)
+        workflow_log.info("inference pipeline: %d / %d components remain", int(keep.sum()), len(keep))
+        likelihood = mixture_fit_module._filtered_likelihood_matrix(
+            fit_state.likelihood_matrix, keep, params, arrays.beta_hat, arrays.s2
+        )
+    else:
+        # Selection belongs to the full fit. Even zero-weight components retain their columns.
+        params = baseline.value
+        keep = np.ones(len(params.pi), dtype=bool)
+        likelihood = fit_state.likelihood_matrix
+
+    workflow_log.info("inference pipeline: fitting refit grid")
+    refit = _run_refit_grid(
+        likelihood, maf_masks, maf_grid, params, inference_config, workflow_log, prior=baseline_prior[keep]
+    )
+    _check_fit(refit)
+    status = merge_recoverable_results(baseline.result, refit.result)
+    workflow_log.info("inference pipeline: numerics completed with result '%s'", status.value)
+    frame = payload_to_long_dataframe(_build_long_payload(refit.value, maf_grid=maf_grid, af=arrays.af))
+    stats = {
+        "num_models": len(refit.value),
+        "num_components": len(params.pi),
+        "component_keep_mask": keep.tolist(),
+        "prepare": prepare_stats,
+        "baseline": baseline.stats,
+        "refit": refit.stats,
+        "converged": status == RESULTS.successful,
+        "maf_grid": maf_grid.tolist(),
+    }
+    return frame, stats, mixture_fit_module.FitState(likelihood, params)
 
 
 __all__ = ["run_inference_pipeline"]

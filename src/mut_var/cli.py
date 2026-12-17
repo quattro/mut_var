@@ -176,7 +176,7 @@ def _build_infer_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser],
         infer.add_argument(
             "--loco",
             action="store_true",
-            help="Sequentially omit each retained chromosome. Requires chromosome information.",
+            help="Omit each chromosome and refit weights and curves on the full fit's retained variance grid.",
         )
         infer.set_defaults(func=run_analysis_cli)
     else:

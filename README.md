@@ -62,7 +62,8 @@ mutvar curve mutvar.inference.tsv --fit-only
 These commands save inference, fitted parameters, predictions, per-model summaries,
 component contributions and metadata. Use `-o -` for the primary TSV on stdout.
 Add `--loco` to `analyze` with `--chr-col CHR` or `--chr-from-var-id locus`
-to refit after omitting each retained autosome. See the [CLI reference](docs/cli.md)
+to omit each retained autosome and refit weights and curves on the variance
+grid selected by the full fit. See the [CLI reference](docs/cli.md)
 for filtering, file names, warnings and interpretation.
 
 ## Validation Contract

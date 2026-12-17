@@ -80,7 +80,7 @@ def test_reject_before_load(options):
         run_analysis_pipeline("missing.tsv", **kwargs)
 
 
-def test_autosomes_and_deletion_estimates(observations, caplog, tmp_path):
+def test_autosomes_and_deletion_estimates(observations, caplog):
     options: dict[str, Any] = dict(
         mutation_rate=0.1, chr_col="chrom", config=InferenceConfig(num_clusters=5), num_breaks=5
     )
@@ -91,15 +91,50 @@ def test_autosomes_and_deletion_estimates(observations, caplog, tmp_path):
     assert set(result.loco["chromosome"]) == {1, 2, 22}
     assert result.loco["n_retained"].to_list() == [1200] * 3
     assert result.loco["failure_reason"].null_count() == 3
-    subset = tmp_path / "subset.tsv"
-    pl.read_csv(observations, separator="\t", schema_overrides={"chrom": pl.String}).filter(
-        pl.col("chrom") != "chr2"
-    ).write_csv(subset, separator="\t")
-    independent = run_analysis_pipeline(str(subset), **options)
-    vm = independent.summary["mutational_variance"][0]
-    deletion = result.loco.filter(pl.col("chromosome") == 2)
-    assert deletion["mutational_variance"].item() == pytest.approx(vm)
-    assert deletion["delta"].item() == pytest.approx(vm - result.summary["mutational_variance"][0])
+    full = run_analysis_pipeline(observations, **options)
+    assert result.inference.equals(full.inference)
+    assert result.summary.equals(full.summary)
+    vm = result.loco["mutational_variance"].to_numpy()
+    assert np.ptp(vm) > 0
+    np.testing.assert_allclose(result.loco["delta"], vm - full.summary["mutational_variance"].item())
+
+
+def test_loco_retains_full_grid_when_a_signal_disappears(observations, monkeypatch):
+    from mut_var.numerics import mixture_fit
+    from mut_var.types import RESULTS, Solution
+
+    # Only chr1 supports the largest signal. The middle signal never survives
+    # full-data filtering. Each MAF stratum has identical component frequencies.
+    labels = np.repeat(np.tile([0, 1, 0, 1], 75), 6)
+    labels[:300] = 3
+    params = mixture_fit.Params(np.full(4, 0.25), np.zeros(3), np.array([0.01, 0.1, 1.0]))
+    state = mixture_fit.FitState(np.eye(4)[labels], params)
+    monkeypatch.setattr(mixture_fit, "prepare_fit_state", lambda **kw: Solution(state, RESULTS.successful))
+    original = analysis._infer_arrays
+    frames = []
+
+    def record(*args):
+        output = original(*args)
+        frames.append(output[0])
+        return output
+
+    monkeypatch.setattr(analysis, "_infer_arrays", record)
+    result = run_analysis_pipeline(
+        observations,
+        loco=True,
+        mutation_rate=0.1,
+        chr_col="chrom",
+        config=InferenceConfig(num_clusters=4, filter_threshold=0.05),
+        num_breaks=5,
+    )
+    assert result.loco is not None
+    assert result.loco["failure_reason"].null_count() == 3
+    for frame in frames:
+        assert set(frame["var0"]) == {0.0, 0.01, 1.0}
+    without_chr1 = frames[1]
+    assert without_chr1.filter(pl.col("var0") == 1.0)["value"].max() == pytest.approx(0, abs=1e-10)
+    # Only the 0.01 signal contributes after deleting chr1.
+    assert 0 < result.loco.filter(pl.col("chromosome") == 1)["mutational_variance"].item() <= 0.002
 
 
 def test_cli_analysis_and_reuse(observations, monkeypatch, tmp_path):

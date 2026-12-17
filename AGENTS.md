@@ -58,9 +58,9 @@ uv run --frozen zensical build --strict --clean
   curves without cross-component normalization.
 - Use the haploid mutation rate in $V_M = 2U \sum_k p_k \sigma_k^2$, with
   zero-frequency shares. Report $V_M/V_P$ only when both scales are supplied.
-- LOCO measures influence. Refit the entire workflow for each deletion,
-  including data-dependent grids. Preserve failed rows with missing estimates
-  and an explicit reason.
+- LOCO measures influence. Keep the full fit's retained variance grid fixed
+  and refit baseline weights, MAF-specific weights and curves per deletion.
+  Preserve failed rows with missing estimates and an explicit reason.
 - Keep simulations reproducible for a fixed configuration and seed.
 
 ## Documentation

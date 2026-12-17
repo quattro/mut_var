@@ -56,9 +56,16 @@ validation of effect values and selection of the MAF grid. Dropped rows
 generate a warning. Without either flag there is no chromosome filter.
 
 `analyze --loco` requires one chromosome option and at least two retained
-autosomes. It repeats inference and curve fitting sequentially for each
-observed autosome omitted, recomputing the automatic grid minimum and
-holding the supplied rate and phenotypic variance fixed. In `.loco.tsv`,
+autosomes. The full-data baseline selects the variance components once.
+Each deletion reuses their likelihood columns for the remaining variants,
+refits the baseline and threshold-specific mixture weights, and fits each
+requested curve again. A component with zero weight at all thresholds
+contributes zero to the deletion estimate. The automatic MAF minimum
+still follows the retained sample. The supplied rate and phenotypic
+variance stay fixed.
+
+The influence estimates are conditional on the full-data variance grid
+and component selection. In `.loco.tsv`,
 `delta` is deletion $V_M$ minus full-data $V_M$. `relative_delta` divides
 this difference by full-data $V_M$ when nonzero. These measure influence.
 No confidence intervals or standard errors are calculated.
