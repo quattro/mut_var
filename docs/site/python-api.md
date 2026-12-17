@@ -2,6 +2,21 @@
 
 ## Workflow APIs
 
+```python
+from mut_var import run_analysis_pipeline
+
+result = run_analysis_pipeline("sumstats.tsv", mutation_rate=0.1, chr_col="CHR", loco=True)
+print(result.summary)
+```
+
+The example rate is illustrative. This pipeline returns tables in memory.
+The single-method `run_curve_pipeline` retains its Python default of `sigmoid`.
+Pass `method="varying_spectrum"` to match the CLI.
+
+::: mut_var.run_analysis_pipeline
+
+::: mut_var.summarize_mutational_effects
+
 ::: mut_var.run_inference_pipeline
 
 -----

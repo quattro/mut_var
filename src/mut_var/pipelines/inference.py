@@ -12,12 +12,13 @@ import polars as pl
 import mut_var.numerics.mixture_fit as mixture_fit_module
 
 from mut_var.io import (
+    _load_observations,
     build_maf_masks,
-    load_inference_arrays,
     payload_to_long_dataframe,
     validate_maf_grid,
 )
 from mut_var.numerics.mixsqp import is_recoverable_result, merge_recoverable_results
+from mut_var.pipelines.artifacts import InferenceArrays
 from mut_var.types import InferenceConfig, RESULTS, Solution
 
 if TYPE_CHECKING:
@@ -210,6 +211,9 @@ def run_inference_pipeline(
     highest: float = 1e-2,
     num_breaks: int = 10,
     config: InferenceConfig | None = None,
+    chr_col: str | None = None,
+    chr_from_var_id: str | None = None,
+    diagnostics: dict[str, Any] | None = None,
     log: logging.Logger | None = None,
 ) -> pl.DataFrame:
     r"""Run the high-level inference workflow from dataframe ingress to dataframe egress.
@@ -226,6 +230,9 @@ def run_inference_pipeline(
       the same left edge.
     - `highest`: Maximum MAF threshold for grid construction.
     - `num_breaks`: Number of MAF grid breakpoints.
+    - `chr_col`, `chr_from_var_id`: Optional mutually exclusive chromosome or colon-delimited ID
+      columns. Filter to human autosomes before fitting when supplied.
+    - `diagnostics`: Optional mapping populated with observation counts and solver diagnostics.
     - `config`: Optional numerics config; defaults to `InferenceConfig(num_clusters=30)`.
     - `log`: Optional logger for workflow diagnostics.
 
@@ -247,7 +254,22 @@ def run_inference_pipeline(
         raise ValueError(config_error)
 
     workflow_log.info("inference pipeline: validating input data")
-    arrays = load_inference_arrays(path, af_col, beta_col, se_col)
+    arrays, _, total = _load_observations(path, af_col, beta_col, se_col, chr_col, chr_from_var_id, workflow_log)
+    frame, stats = _infer_arrays(arrays, inference_config, lowest, highest, num_breaks, workflow_log)
+    if diagnostics is not None:
+        diagnostics.update(stats, n_input=total, n_retained=len(arrays.af), n_excluded=total - len(arrays.af))
+    return frame
+
+
+def _infer_arrays(
+    arrays: InferenceArrays,
+    inference_config: InferenceConfig,
+    lowest: float | None,
+    highest: float,
+    num_breaks: int,
+    workflow_log: logging.Logger,
+) -> tuple[pl.DataFrame, dict[str, Any]]:
+    """Fit a validated subset, recomputing its component grid and default MAF floor."""
 
     if lowest is None:
         # Auto-derive the grid floor from the observed MAF distribution so the
@@ -361,7 +383,7 @@ def run_inference_pipeline(
     output_payload = _payload_from_solution(solution)
     result_df = payload_to_long_dataframe(output_payload)
     workflow_log.info("inference pipeline: output dataframe prepared (%d rows)", result_df.height)
-    return result_df
+    return result_df, dict(solution.stats or {}, converged=solution.ok, maf_grid=maf_grid.tolist())
 
 
 __all__ = ["run_inference_pipeline"]

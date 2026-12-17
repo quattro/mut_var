@@ -77,7 +77,7 @@ def test_joint_pipeline(tmp_path, method):
     table = pl.DataFrame({"maf": np.repeat(t, 3), "var0": np.tile([0.0, 1.0, 2.0], len(t)), "value": y.ravel()})
     path = tmp_path / "data.tsv"
     table.reverse().write_csv(path, separator="\t")
-    output = tmp_path / "params.tsv"
+    output = tmp_path / "params.curves.tsv"
     subprocess.run(
         [
             str(Path(sys.executable).with_name("mutvar")),
@@ -87,7 +87,7 @@ def test_joint_pipeline(tmp_path, method):
             method,
             "--fit-only",
             "-o",
-            str(output),
+            str(tmp_path / "params"),
         ],
         check=True,
         capture_output=True,
@@ -143,7 +143,7 @@ def test_invalid_joint_grid(t, y):
 def test_joint_cli_fixed_singleton(tmp_path):
     path = tmp_path / "input.tsv"
     path.write_text("maf\tvar0\tvalue\n0.01\t0\t0.9\n0.01\t1\t0.1\n0.02\t0\t1\n0.02\t1\t0\n")
-    output = tmp_path / "params.tsv"
+    output = tmp_path / "params.curves.tsv"
     subprocess.run(
         [
             str(Path(sys.executable).with_name("mutvar")),
@@ -154,7 +154,7 @@ def test_joint_cli_fixed_singleton(tmp_path):
             "--fix-singletons",
             "--fit-only",
             "-o",
-            str(output),
+            str(tmp_path / "params"),
         ],
         check=True,
         capture_output=True,

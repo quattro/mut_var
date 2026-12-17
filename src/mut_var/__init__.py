@@ -6,10 +6,14 @@
 from importlib.metadata import PackageNotFoundError, version  # pragma: no cover
 
 from .pipelines import (
+    AnalysisArtifacts,
+    run_analysis_pipeline,
     run_curve_pipeline,
     run_inference_pipeline,
     run_simulation_pipeline,
     SimulationArtifacts,
+    summarize_mutational_effects,
+    SummaryArtifacts,
 )
 from .types import InferenceConfig, SimulationConfig
 
@@ -23,6 +27,10 @@ finally:
     del version, PackageNotFoundError
 
 __all__ = [
+    "AnalysisArtifacts",
+    "SummaryArtifacts",
+    "run_analysis_pipeline",
+    "summarize_mutational_effects",
     "__version__",
     "run_curve_pipeline",
     "run_inference_pipeline",

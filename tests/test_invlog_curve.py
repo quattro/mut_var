@@ -130,7 +130,7 @@ def test_invlog_pipeline_parameters_roundtrip_and_plotting(tmp_path, method):
 @pytest.mark.parametrize("method", ["invlog_linear", "invlog_logit"])
 def test_invlog_cli_method_selection(tmp_path, method):
     path = tmp_path / "input.tsv"
-    output = tmp_path / "parameters.tsv"
+    output = tmp_path / "params.curves.tsv"
     pl.DataFrame({"maf": [0.001, 0.01, 0.1], "value": [0.2, 0.3, 0.4], "var0": [0.1] * 3}).write_csv(
         path, separator="\t"
     )
@@ -143,7 +143,7 @@ def test_invlog_cli_method_selection(tmp_path, method):
             method,
             "--fit-only",
             "-o",
-            str(output),
+            str(tmp_path / "params"),
         ],
         capture_output=True,
         text=True,
@@ -238,7 +238,7 @@ def test_invlog_sigmoid_pipeline_and_cli(tmp_path):
     fit = CurveFitResult(method="invlog_sigmoid", payload=np.array([mapping[k] for k in ["lower", "upper", "a", "b"]]))
     np.testing.assert_allclose(evaluate_curve_fit(fit, maf), values, atol=1e-7)
     assert len(list(tmp_path.glob("*.png"))) == 1
-    output = tmp_path / "params.tsv"
+    output = tmp_path / "params.curves.tsv"
     completed = subprocess.run(
         [
             str(Path(sys.executable).with_name("mutvar")),
@@ -248,7 +248,7 @@ def test_invlog_sigmoid_pipeline_and_cli(tmp_path):
             "invlog_sigmoid",
             "--fit-only",
             "-o",
-            str(output),
+            str(tmp_path / "params"),
         ],
         capture_output=True,
         text=True,

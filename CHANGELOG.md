@@ -2,7 +2,22 @@
 
 ## vX.Y.0 - Breaking Hardening Release
 
+### Added
+
+- `mutvar analyze` combines inference, joint model fitting and mutation-scaled
+  summaries with optional leave-one-autosome-out influence analysis.
+- `--chr-col` and `--chr-from-var-id` enable autosomal filtering at input.
+
 ### Breaking Changes
+
+- CLI `curve` now defaults to `varying_spectrum` and saves summaries,
+  predictions and a PDF. Pass `--method sigmoid` for the former smoother.
+  The single-model Python API keeps its existing default.
+
+- CLI `-o` and `--output` now take a prefix, defaulting to `mutvar` in the
+  working directory. Replace `infer -o run.tsv` with `infer -o run` and
+  read `run.inference.tsv`. For `curve`, read `run.curves.tsv`. Use `-o -` to
+  retain stdout pipelines. CLI plot names now follow the prefix.
 
 - CLI now enforces boundary validation before numerics execution.
 - Public pipeline API is canonicalized around package-root exports and numerics pipeline modules.

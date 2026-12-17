@@ -19,4 +19,19 @@ class SimulationArtifacts(NamedTuple):
     metadata: pl.DataFrame
 
 
-__all__ = ["InferenceArrays", "SimulationArtifacts"]
+class SummaryArtifacts(NamedTuple):
+    summary: pl.DataFrame
+    components: pl.DataFrame
+
+
+class AnalysisArtifacts(NamedTuple):
+    inference: pl.DataFrame
+    curves: pl.DataFrame
+    predictions: pl.DataFrame
+    summary: pl.DataFrame
+    components: pl.DataFrame
+    metadata: dict[str, object]
+    loco: pl.DataFrame | None = None
+
+
+__all__ = ["InferenceArrays", "SimulationArtifacts", "AnalysisArtifacts", "SummaryArtifacts"]

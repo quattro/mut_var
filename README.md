@@ -29,6 +29,42 @@ uv build
 See [Contributing](docs/site/contributing.md) for lint/type checks, local docs
 preview, native wheel builds, and release configuration.
 
+## Estimate mutational variance
+
+```console
+mutvar analyze data/bmi_exwas.tsv.gz --af-col AF --beta-col BETA --se-col SE \
+  --chr-from-var-id locus --mutation-rate 0.1 --phenotypic-variance 1 -o results/bmi
+```
+
+The rates and scales here are illustrative. Supply the haploid mutation rate
+for the retained target and, for mutational heritability, the phenotypic
+variance on the same scale as the effects. Start with `results/bmi.summary.tsv`
+and `results/bmi.curves.pdf`. The default model is `varying_spectrum`.
+
+Reuse the saved inference to compare models without rerunning the mixture fits.
+
+```console
+mutvar curve results/bmi.inference.tsv --method varying_spectrum growth_smooth \
+  --mutation-rate 0.1 --no-plots -o results/comparison
+```
+
+## CLI output
+
+All commands default to the prefix `mutvar` in the working directory. Use
+`-o results/bmi` or `--output results/bmi` to choose a different prefix.
+Missing parent directories are created. Reusing a prefix replaces matching outputs.
+
+```console
+mutvar infer sumstats.tsv
+mutvar curve mutvar.inference.tsv --fit-only
+```
+
+These commands save inference, fitted parameters, predictions, per-model summaries,
+component contributions and metadata. Use `-o -` for the primary TSV on stdout.
+Add `--loco` to `analyze` with `--chr-col CHR` or `--chr-from-var-id locus`
+to refit after omitting each retained autosome. See the [CLI reference](docs/site/cli.md)
+for filtering, file names, warnings and interpretation.
+
 ## Validation Contract
 
 `mutvar` validates inputs before running any fitting routine.
@@ -57,14 +93,14 @@ Canonical infer pipeline:
 
 Canonical simulation pipeline:
 
-- CLI: `mutvar simulate --output-prefix demo --output-dir out [options]`
+- CLI: `mutvar simulate -o out/demo [options]`
 - API (pipeline): `mut_var.run_simulation_pipeline(config=...)` -> `SimulationArtifacts`
 - Output artifacts:
   - `out/demo.truth.tsv`
   - `out/demo.observed.tsv`
   - `out/demo.meta.tsv`
 - Inference handoff:
-  - `mutvar infer out/demo.observed.tsv -o out/demo.infer.tsv`
+  - `mutvar infer out/demo.observed.tsv -o out/demo`
 
 Canonical curve pipeline:
 
@@ -94,8 +130,7 @@ Example CLI run:
 
 ```console
 mutvar simulate \
-  --output-dir out \
-  --output-prefix demo \
+  -o out/demo \
   --n-rows 10000 \
   --seed 0 \
   --weights 0.95,0.05 \
@@ -117,7 +152,7 @@ Artifact column contracts:
 Inference handoff:
 
 ```console
-mutvar infer out/demo.observed.tsv -o out/demo.infer.tsv
+mutvar infer out/demo.observed.tsv -o out/demo
 ```
 
 ### Simulation Comparison Plots (Inferred vs Simulated Proportions)
@@ -125,7 +160,7 @@ mutvar infer out/demo.observed.tsv -o out/demo.infer.tsv
 You can compare inferred mixture proportions against simulated component proportions by combining:
 
 - `out/demo.truth.tsv` (from `mutvar simulate`)
-- `out/demo.infer.tsv` (from `mutvar infer out/demo.observed.tsv ...`)
+- `out/demo.inference.tsv` (from `mutvar infer out/demo.observed.tsv ...`)
 
 Recommended outputs for this analysis workflow:
 
@@ -146,7 +181,7 @@ Reusable script:
 ```console
 mkdir -p /tmp/mplcfg && MPLCONFIGDIR=/tmp/mplcfg python scripts/plot_component_proportions.py \
   --truth out/demo.truth.tsv \
-  --infer out/demo.infer.tsv \
+  --infer out/demo.inference.tsv \
   --output-dir out/sim_compare_plots \
   --output-prefix component_proportions \
   --axis-min 0 \
@@ -166,7 +201,7 @@ To plot all inferred non-null components directly (without collapsing to simulat
 ```console
 mkdir -p /tmp/mplcfg && MPLCONFIGDIR=/tmp/mplcfg python scripts/plot_component_proportions.py \
   --component-mode inferred \
-  --infer out/demo.infer.tsv \
+  --infer out/demo.inference.tsv \
   --output-dir out/sim_compare_plots \
   --output-prefix inferred_components \
   --axis-min 0 \
@@ -210,7 +245,7 @@ Canonical numerics entrypoints live under `mut_var.numerics`:
 - `mut_var.numerics.evaluate_joint_curve_fit`
 - `mut_var.numerics.simulate_mixture_data`
 
-Pipeline APIs return dataframe outputs (or dataframe artifact containers for simulation) for downstream consumption and file IO.
+Pipeline APIs return dataframe outputs (or artifact containers for analysis and simulation) for downstream consumption and file IO.
 Core numerics APIs return `mut_var.types.Solution` with explicit `result` status and diagnostics in `stats`/`state`.
 
 `mut_var.cli` is the imperative shell (argument parsing, boundary validation, IO orchestration); it
@@ -259,13 +294,13 @@ Curve fitting is split into:
 - Pure numerics: `mut_var.numerics.fit_curve_model` + `mut_var.numerics.evaluate_curve_fit`
 - Optional plotting adapter: `mut_var.plotting.curve_plots`
 - Orchestration pipeline: `mut_var.run_curve_pipeline`
-- Independent methods: `sigmoid` (default), `isotonic`, `mono_spline`, `invlog_linear`, `invlog_logit`, or `invlog_sigmoid`
+- Independent methods: `sigmoid` (single-method Python default), `isotonic`, `mono_spline`, `invlog_linear`, `invlog_logit`, or `invlog_sigmoid`
 
 Behavior guarantees:
 
 - Fit-only mode (`generate_plots=False` / `mutvar curve --fit-only`) does not import plotting
   adapters and produces no PNG side effects.
-- Plotting mode consumes precomputed fit outputs and only adds PNG side effects; fitted outputs
+- The single-method Python pipeline adds optional PNGs. Fitted outputs
   remain unchanged.
 - Curve output is method-neutral and records `var0`, `method`, `param_name`, and `param_value`.
 

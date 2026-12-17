@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 # pattern: Imperative Shell
+import logging
+
 from pathlib import Path
 from typing import Any
 
@@ -10,12 +12,13 @@ import polars as pl
 from mut_var.pipelines.artifacts import InferenceArrays
 
 
-def read_sumstats(path: str) -> pl.DataFrame:
+def read_sumstats(path: str, *, columns: list[str] | None = None) -> pl.DataFrame:
     r"""Read tab-delimited summary statistics from disk.
 
     **Arguments:**
 
     - `path`: Input TSV path.
+    - `columns`: Optionally project raw text fields for filtering before numeric conversion.
 
     **Returns:**
 
@@ -31,7 +34,9 @@ def read_sumstats(path: str) -> pl.DataFrame:
         raise FileNotFoundError(f"input file does not exist: {path}")
 
     try:
-        return pl.read_csv(path, separator="\t")
+        return pl.read_csv(path, separator="\t", columns=columns, infer_schema=columns is None)
+    except pl.exceptions.ColumnNotFoundError as exc:
+        raise ValueError(f"Missing required column(s): {exc}") from exc
     except Exception as exc:
         raise ValueError(f"could not read summary statistics file '{path}': expected a tab-delimited file.") from exc
 
@@ -60,12 +65,52 @@ def load_inference_arrays(
     - `FileNotFoundError`: Path does not exist.
     - `ValueError`: File contents or schema/domain validation fails.
     """
-    df = read_sumstats(path)
+    return _load_observations(path, af_col, beta_col, se_col, None, None, logging.getLogger(__name__))[0]
+
+
+def _load_observations(
+    path: str,
+    af_col: str,
+    beta_col: str,
+    se_col: str,
+    chr_col: str | None,
+    chr_from_var_id: str | None,
+    log: logging.Logger,
+) -> tuple[InferenceArrays, np.ndarray | None, int]:
+    if chr_col is not None and chr_from_var_id is not None:
+        raise ValueError("choose either --chr-col or --chr-from-var-id")
+    if "" in (chr_col, chr_from_var_id):
+        raise ValueError("chromosome column name cannot be empty")
+    column = chr_col or chr_from_var_id
+    df = read_sumstats(path, columns=[af_col, beta_col, se_col, column]) if column else read_sumstats(path)
+    total = df.height
+    chromosomes = None
+    if column:
+        raw = df[column].cast(pl.String).str.strip_chars()
+        if chr_from_var_id:
+            raw = raw.str.extract(r"^([^:]+):.+$", 1)
+        labels = raw.str.replace(r"(?i)^chr", "")
+        keep = labels.is_in([str(i) for i in range(1, 23)]).fill_null(False)
+        dropped = total - int(keep.sum())
+        if dropped:
+            counts = raw.filter(~keep).fill_null("<missing or malformed>").value_counts(sort=True).head(8)
+            details = ", ".join(f"{key}={count}" for key, count in counts.iter_rows())
+            log.warning(
+                "Dropped %d non-autosomal or malformed rows (%s). Retained %d autosomal rows.",
+                dropped,
+                details,
+                total - dropped,
+            )
+        if dropped == total:
+            raise ValueError("no autosomal observations remain (expected 1-22 or chr1-chr22)")
+        chromosomes = labels.filter(keep).cast(pl.Int8).to_numpy()
+        df = df.filter(keep)
+        df = df.with_columns(_as_numeric_column(df, name) for name in (af_col, beta_col, se_col))
     validate_required_columns(df, af_col, beta_col, se_col)
     validate_numeric_columns(df, af_col, beta_col, se_col)
     validate_sumstats_domain(df, af_col, se_col)
     selected = df.select([af_col, beta_col, se_col])
-    return to_inference_arrays(selected, af_col, beta_col, se_col)
+    return to_inference_arrays(selected, af_col, beta_col, se_col), chromosomes, total
 
 
 def validate_required_columns(

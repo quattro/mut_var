@@ -1,3 +1,3 @@
-from .curve_plots import render_curve_plot
+from .curve_plots import plot_curves, plot_loco, render_curve_plot
 
-__all__ = ["render_curve_plot"]
+__all__ = ["plot_curves", "plot_loco", "render_curve_plot"]

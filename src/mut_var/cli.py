@@ -2,9 +2,14 @@ from __future__ import annotations
 
 # pattern: Imperative Shell
 import argparse as ap
+import hashlib
+import json
 import logging
 import sys
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from importlib.metadata import version
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, cast, get_args, Sequence, TextIO
@@ -13,10 +18,14 @@ import polars as pl
 
 from mut_var.numerics import CurveMethod, JointCurveMethod
 from mut_var.pipelines import (
+    AnalysisArtifacts,
+    run_analysis_pipeline,
     run_curve_pipeline,
     run_inference_pipeline,
     run_simulation_pipeline,
 )
+from mut_var.pipelines.analysis import _fit_models
+from mut_var.pipelines.curve import _read_curve_input
 from mut_var.types import InferenceConfig, SimulationConfig
 
 FMT = ap.ArgumentDefaultsHelpFormatter
@@ -50,20 +59,27 @@ def get_logger(name: str) -> logging.Logger:
     return logger
 
 
-def _build_infer_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser]) -> None:
+def _output_prefix(value: str) -> str:
+    if not value.strip() or not Path(value).name or Path(value).name == ".." or value.endswith("/"):
+        raise ap.ArgumentTypeError("expected a file prefix, e.g. results/bmi")
+    return value
+
+
+def _build_infer_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser], *, analyze: bool = False) -> None:
     infer = subparsers.add_parser(
-        "infer",
+        "analyze" if analyze else "infer",
         formatter_class=FMT,
-        help="Run inference pipeline.",
+        help="Estimate mutational variance from summary statistics." if analyze else "Run inference pipeline.",
     )
     io_group = infer.add_argument_group("Input/Output")
     io_group.add_argument("sumstats", help="Input summary statistics TSV path.")
     io_group.add_argument(
         "-o",
         "--output",
-        type=Path,
-        default=sys.stdout,
-        help="Output destination for inference TSV results.",
+        type=_output_prefix,
+        metavar="PREFIX",
+        default="mutvar",
+        help="Prefix for all analysis artifacts." if analyze else "Write PREFIX.inference.tsv. Use - for stdout.",
     )
 
     data_group = infer.add_argument_group("Input Columns")
@@ -86,6 +102,11 @@ def _build_infer_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser])
         help="Column name for standard errors.",
     )
 
+    chrom = data_group.add_mutually_exclusive_group()
+    chrom.add_argument("--chr-col", help="Chromosome column. Retain human autosomes 1–22 only.")
+    chrom.add_argument(
+        "--chr-from-var-id", help="Variant ID column. Parse the chromosome before the first colon and keep autosomes."
+    )
     model_group = infer.add_argument_group("Model Controls")
     model_group.add_argument(
         "-k",
@@ -143,7 +164,16 @@ def _build_infer_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser])
         default=False,
         help="Enable debug-level logging.",
     )
-    infer.set_defaults(func=run_infer_pipeline)
+    if analyze:
+        _curve_options(infer, analyze=True)
+        infer.add_argument(
+            "--loco",
+            action="store_true",
+            help="Sequentially omit each retained chromosome. Requires chromosome information.",
+        )
+        infer.set_defaults(func=run_analysis_cli)
+    else:
+        infer.set_defaults(func=run_infer_pipeline)
 
 
 def _build_curve_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser]) -> None:
@@ -157,18 +187,25 @@ def _build_curve_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser])
     io_group.add_argument(
         "-o",
         "--output",
-        type=Path,
-        default=sys.stdout,
-        help="Output destination for curve fit TSV.",
+        type=_output_prefix,
+        metavar="PREFIX",
+        default="mutvar",
+        help="Write PREFIX.curves.tsv. Use - for stdout.",
     )
 
+    _curve_options(curve, analyze=False)
+    curve.set_defaults(func=run_curve_cli_pipeline)
+
+
+def _curve_options(curve: ap.ArgumentParser, *, analyze: bool) -> None:
     curve_group = curve.add_argument_group("Curve Options")
     curve_group.add_argument(
         "--method",
         type=str,
-        choices=get_args(CurveMethod) + get_args(JointCurveMethod),
-        default="sigmoid",
-        help="Curve fitting method.",
+        choices=get_args(JointCurveMethod) if analyze else get_args(CurveMethod) + get_args(JointCurveMethod),
+        nargs="+",
+        default=["varying_spectrum"],
+        help="One or more population models, or one empirical smoother for curve.",
     )
     curve_group.add_argument(
         "--fix-singletons",
@@ -176,12 +213,21 @@ def _build_curve_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser])
         help="For joint curves, fix each component with one positive observation to that mutation share.",
     )
     curve_group.add_argument(
+        "--no-plots",
         "--fit-only",
         action="store_true",
         default=False,
-        help="Fit curves only and skip plot generation.",
+        help="Skip figure generation.",
     )
-    curve.set_defaults(func=run_curve_cli_pipeline)
+    curve_group.add_argument(
+        "--mutation-rate",
+        type=float,
+        required=analyze,
+        help="Haploid mutation rate per generation for the analyzed target.",
+    )
+    curve_group.add_argument(
+        "--phenotypic-variance", type=float, help="Phenotypic variance on the effect scale. Requires --mutation-rate."
+    )
 
 
 def _build_simulate_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser]) -> None:
@@ -193,10 +239,13 @@ def _build_simulate_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParse
 
     output_group = simulate.add_argument_group("Output")
     output_group.add_argument(
+        "-o",
+        "--output",
         "--output-prefix",
-        type=str,
-        required=True,
-        help="Filename prefix for <prefix>.truth.tsv/.observed.tsv/.meta.tsv outputs.",
+        type=_output_prefix,
+        metavar="PREFIX",
+        default="mutvar",
+        help="Write PREFIX.truth.tsv, PREFIX.observed.tsv and PREFIX.meta.tsv.",
     )
     output_group.add_argument(
         "--output-dir",
@@ -287,9 +336,10 @@ def _build_simulate_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParse
 
 
 def build_parser() -> ap.ArgumentParser:
-    r"""Build the `mutvar` CLI parser with `infer`, `curve`, and `simulate` subcommands."""
+    r"""Build the `mutvar` CLI parser with `analyze`, `infer`, `curve`, and `simulate` subcommands."""
     parser = ap.ArgumentParser(description="", formatter_class=FMT)
     subparsers = parser.add_subparsers(dest="command", required=True)
+    _build_infer_subcommand(subparsers, analyze=True)
     _build_infer_subcommand(subparsers)
     _build_curve_subcommand(subparsers)
     _build_simulate_subcommand(subparsers)
@@ -322,16 +372,171 @@ def _write_output(frame: pl.DataFrame, output: str | Path | TextIO) -> None:
     if str(output) == "-":
         frame.write_csv(sys.stdout, separator="\t")
         return
-    target = Path(output).resolve()
-    temporary = None
+    with _atomic_path(Path(output)) as temporary:
+        with temporary.open("w", encoding="utf-8") as stream:
+            frame.write_csv(stream, separator="\t")
+
+
+@contextmanager
+def _atomic_path(target: Path) -> Iterator[Path]:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=target.parent, suffix=target.suffix, delete=False) as stream:
+        temporary = Path(stream.name)
     try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            frame.write_csv(stream.file, separator="\t")
+        yield temporary
         temporary.replace(target)
     finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
+
+
+def _check_targets(source: str, prefix: str, suffixes: list[str]) -> None:
+    for suffix in suffixes:
+        target = Path(f"{prefix}.{suffix}")
+        _validate_output_path(source, target)
+        if target.is_dir():
+            raise ValueError(f"expected an output file, found a directory: {target}")
+
+
+def _write_metadata(args: ap.Namespace, metadata: dict) -> None:
+    options = {k: v for k, v in vars(args).items() if k != "func"}
+    record = dict(metadata, schema_version=1, version=version("mut-var"), options=options)
+    with _atomic_path(Path(f"{args.output}.metadata.json")) as tmp:
+        tmp.write_text(json.dumps(record, allow_nan=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _inference_stats(path: str, log: logging.Logger) -> dict | None:
+    if not path.endswith(".inference.tsv"):
+        return None
+    sidecar = Path(path.removesuffix(".inference.tsv") + ".metadata.json")
+    if not sidecar.is_file():
+        return None
+    try:
+        record = json.loads(sidecar.read_text(encoding="utf-8"))
+        if (
+            isinstance(record, dict)
+            and record.get("schema_version") == 1
+            and record.get("inference_sha256") == hashlib.sha256(Path(path).read_bytes()).hexdigest()
+            and isinstance(record.get("inference"), dict)
+            and isinstance(record["inference"].get("converged"), bool)
+        ):
+            return record["inference"]
+    except (OSError, ValueError):
+        pass
+    log.warning("Ignoring incompatible or stale inference metadata at %s", sidecar)
+    return None
+
+
+def _inference_options(args: ap.Namespace) -> dict[str, Any]:
+    return dict(
+        af_col=args.af_col,
+        beta_col=args.beta_col,
+        se_col=args.se_col,
+        chr_col=args.chr_col,
+        chr_from_var_id=args.chr_from_var_id,
+        lowest=args.lowest,
+        highest=args.highest,
+        num_breaks=args.num_breaks,
+        config=InferenceConfig(
+            num_clusters=args.num_clusters,
+            max_iter=args.max_iter,
+            atol=args.atol,
+            rtol=args.rtol,
+            filter_threshold=args.filter,
+            constrain_spike=args.constrain_spike,
+        ),
+    )
+
+
+def _analysis_targets(args: ap.Namespace, source: str) -> None:
+    if args.output == "-":
+        if args.command == "analyze":
+            raise ValueError("analyze requires an output prefix")
+        return
+    names = ["curves.tsv", "predictions.tsv", "summary.tsv", "components.tsv", "metadata.json"]
+    if args.command == "analyze":
+        names.append("inference.tsv")
+    if not args.no_plots:
+        names.append("curves.pdf")
+    if getattr(args, "loco", False):
+        names.append("loco.tsv")
+        if not args.no_plots:
+            names.append("loco.pdf")
+    _check_targets(source, args.output, names)
+
+
+def _write_analysis(args: ap.Namespace, result: AnalysisArtifacts, log: logging.Logger) -> int:
+    if args.output == "-":
+        _write_output(result.curves, "-")
+        return 0
+    log.info("%s: writing output with prefix '%s'", args.command, args.output)
+    prefix = args.output
+    tables = {
+        "curves": result.curves,
+        "predictions": result.predictions,
+        "summary": result.summary,
+        "components": result.components,
+    }
+    if args.command == "analyze":
+        tables["inference"] = result.inference
+    if result.loco is not None:
+        tables["loco"] = result.loco
+    for name, table in tables.items():
+        _write_output(table, f"{prefix}.{name}.tsv")
+    source = Path(f"{prefix}.inference.tsv" if args.command == "analyze" else args.data)
+    _write_metadata(args, dict(result.metadata, inference_sha256=hashlib.sha256(source.read_bytes()).hexdigest()))
+    if not args.no_plots:
+        from matplotlib import pyplot as plt
+
+        from mut_var.plotting import plot_curves, plot_loco
+
+        def save(fig, name):
+            try:
+                with _atomic_path(Path(f"{prefix}.{name}.pdf")) as temporary:
+                    fig.savefig(temporary, bbox_inches="tight")
+            finally:
+                plt.close(fig)
+
+        save(plot_curves(result.predictions), "curves")
+        if result.loco is not None:
+            save(plot_loco(result.loco), "loco")
+    if result.loco is not None and (result.loco["status"] == "failed").all():
+        log.error("All LOCO estimates failed. See %s.loco.tsv", prefix)
+        return 1
+    return 0
+
+
+def run_analysis_cli(args: ap.Namespace, log: logging.Logger) -> int:
+    r"""Run inference, curve estimation and optional chromosome deletions.
+
+    **Arguments:**
+
+    - `args`: Parsed analyze options including a required haploid mutation rate.
+    - `log`: Diagnostic logger.
+
+    **Returns:**
+
+    Exit code 0 for success including partial LOCO failure, 2 for invalid input,
+    or 1 for runtime failure or complete LOCO failure. Writes prefixed artifacts.
+    """
+    try:
+        _analysis_targets(args, args.sumstats)
+        result = run_analysis_pipeline(
+            args.sumstats,
+            **_inference_options(args),
+            log=log,
+            methods=args.method,
+            mutation_rate=args.mutation_rate,
+            phenotypic_variance=args.phenotypic_variance,
+            fix_singletons=args.fix_singletons,
+            loco=args.loco,
+        )
+        return _write_analysis(args, result, log)
+    except (ValueError, FileNotFoundError) as exc:
+        log.error(str(exc))
+        return 2
+    except (RuntimeError, OSError, pl.exceptions.PolarsError) as exc:
+        log.error(str(exc))
+        return 1
 
 
 def _parse_comma_floats(raw: str, field: str) -> tuple[float, ...]:
@@ -354,7 +559,7 @@ def run_infer_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
 
     **Arguments:**
 
-    - `args`: Parsed CLI arguments for `infer`.
+    - `args`: Parsed arguments. Output defaults to `mutvar.inference.tsv` in the working directory.
     - `log`: Logger used for diagnostics.
 
     **Returns:**
@@ -364,30 +569,23 @@ def run_infer_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
       an output path referring to the input file is rejected.
     """
     try:
-        _validate_output_path(args.sumstats, args.output)
+        output = "-" if args.output == "-" else f"{args.output}.inference.tsv"
+        _validate_output_path(args.sumstats, output)
         log.info("infer: loading data from '%s'", args.sumstats)
         log.info("infer: starting inference pipeline")
-        result_df = run_inference_pipeline(
-            args.sumstats,
-            af_col=args.af_col,
-            beta_col=args.beta_col,
-            se_col=args.se_col,
-            lowest=args.lowest,
-            highest=args.highest,
-            num_breaks=args.num_breaks,
-            config=InferenceConfig(
-                num_clusters=args.num_clusters,
-                max_iter=args.max_iter,
-                atol=args.atol,
-                rtol=args.rtol,
-                filter_threshold=args.filter,
-                constrain_spike=args.constrain_spike,
-            ),
-            log=log,
-        )
+        if output != "-":
+            _check_targets(args.sumstats, args.output, ["metadata.json"])
+        diagnostics: dict[str, Any] = {}
+        result_df = run_inference_pipeline(args.sumstats, **_inference_options(args), diagnostics=diagnostics, log=log)
         log.info("infer: inference pipeline completed")
-        log.info("infer: writing output to '%s'", _output_target(args.output))
-        _write_output(result_df, args.output)
+        log.info("infer: writing output to '%s'", _output_target(output))
+        _write_output(result_df, output)
+        if output != "-":
+            diagnostics["options"] = {k: v for k, v in vars(args).items() if k != "func"}
+            _write_metadata(
+                args,
+                {"inference": diagnostics, "inference_sha256": hashlib.sha256(Path(output).read_bytes()).hexdigest()},
+            )
         log.info("infer: finished writing output")
     except (ValueError, FileNotFoundError) as exc:
         log.error(str(exc))
@@ -404,7 +602,7 @@ def run_curve_cli_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
 
     **Arguments:**
 
-    - `args`: Parsed CLI arguments for `curve`.
+    - `args`: Parsed arguments. Output defaults to `mutvar.curves.tsv` in the working directory.
     - `log`: Logger used for diagnostics.
 
     **Returns:**
@@ -414,18 +612,35 @@ def run_curve_cli_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
       an output path referring to the input file is rejected.
     """
     try:
-        _validate_output_path(args.data, args.output)
+        output = "-" if args.output == "-" else f"{args.output}.curves.tsv"
+        _validate_output_path(args.data, output)
         log.info("curve: starting curve pipeline")
+        if all(method in get_args(JointCurveMethod) for method in args.method):
+            _analysis_targets(args, args.data)
+            frame = _read_curve_input(args.data, True, log)
+            result = _fit_models(
+                frame,
+                args.method,
+                args.fix_singletons,
+                args.mutation_rate,
+                args.phenotypic_variance,
+                log,
+                _inference_stats(args.data, log),
+            )
+            return _write_analysis(args, result, log)
+        if len(args.method) != 1 or args.mutation_rate is not None or args.phenotypic_variance is not None:
+            raise ValueError("choose one empirical method without mutation scaling or use population models")
         fit_df = run_curve_pipeline(
             args.data,
-            generate_plots=not args.fit_only,
+            generate_plots=not args.no_plots,
+            plot_prefix="mutvar" if args.output == "-" else args.output,
             fix_singletons=args.fix_singletons,
-            method=args.method,
+            method=args.method[0],
             log=log,
         )
         log.info("curve: curve pipeline completed")
-        log.info("curve: writing output to '%s'", _output_target(args.output))
-        _write_output(fit_df, args.output)
+        log.info("curve: writing output to '%s'", _output_target(output))
+        _write_output(fit_df, output)
         log.info("curve: finished writing output")
     except (ValueError, FileNotFoundError) as exc:
         log.error(str(exc))
@@ -442,7 +657,7 @@ def run_simulate_cli_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
 
     **Arguments:**
 
-    - `args`: Parsed CLI arguments for `simulate`.
+    - `args`: Parsed CLI arguments. The default output prefix is `mutvar`.
     - `log`: Logger used for diagnostics.
 
     **Returns:**
@@ -451,15 +666,9 @@ def run_simulate_cli_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
     """
     try:
         log.info("simulate: validating args")
-        output_prefix = str(args.output_prefix).strip()
-        if not output_prefix:
-            raise ValueError("output_prefix must be a non-empty string")
-
-        output_dir = Path(args.output_dir)
-        if not output_dir.exists():
-            raise FileNotFoundError(f"output directory not found: {output_dir}")
-        if not output_dir.is_dir():
-            raise ValueError(f"output_dir must be a directory: {output_dir}")
+        if args.output == "-":
+            raise ValueError("simulate requires a file prefix for its three output tables")
+        prefix = Path(args.output_dir) / args.output
 
         weights = _parse_comma_floats(args.weights, "weights")
         log_var_scales = _parse_comma_floats(args.log_var_scales, "log_var_scales")
@@ -489,17 +698,14 @@ def run_simulate_cli_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
         artifacts = run_simulation_pipeline(config=simulation_config, log=log)
 
         log.info("simulate: writing outputs")
-        truth_path = output_dir / f"{output_prefix}.truth.tsv"
-        observed_path = output_dir / f"{output_prefix}.observed.tsv"
-        meta_path = output_dir / f"{output_prefix}.meta.tsv"
-        artifacts.truth.write_csv(truth_path, separator="\t")
-        artifacts.observed.write_csv(observed_path, separator="\t")
-        artifacts.metadata.write_csv(meta_path, separator="\t")
+        _write_output(artifacts.truth, f"{prefix}.truth.tsv")
+        _write_output(artifacts.observed, f"{prefix}.observed.tsv")
+        _write_output(artifacts.metadata, f"{prefix}.meta.tsv")
         return 0
     except (ValueError, FileNotFoundError) as exc:
         log.error(str(exc))
         return 2
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         log.error(str(exc))
         return 1
 

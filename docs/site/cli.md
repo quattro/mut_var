@@ -2,16 +2,78 @@
 
 ## Commands
 
+- `mutvar analyze <sumstats.tsv> --mutation-rate U [options]`
 - `mutvar infer <sumstats.tsv> [options]`
 - `mutvar curve <mutvar-output.tsv> [options]`
-- `mutvar simulate --output-prefix <prefix> [options]`
+- `mutvar simulate [options]`
+
+## Output naming
+
+All commands use `-o PREFIX` or `--output PREFIX`, defaulting to `mutvar` in
+the working directory. Supply a prefix such as `results/bmi`. The CLI creates
+missing parent directories and appends the suffix even if the prefix already
+ends in `.tsv`. Reusing a prefix replaces existing files with matching names.
+
+| Command | Default files |
+| --- | --- |
+| `infer` | `mutvar.inference.tsv`, `mutvar.metadata.json` |
+| `curve` | `mutvar.curves.tsv`, `mutvar.summary.tsv`, `mutvar.components.tsv`, `mutvar.predictions.tsv`, `mutvar.metadata.json`, `mutvar.curves.pdf` |
+| `analyze` | All inference and joint curve files, plus `mutvar.loco.tsv` and `mutvar.loco.pdf` with `--loco` |
+| `simulate` | `mutvar.truth.tsv`, `mutvar.observed.tsv`, `mutvar.meta.tsv` |
+
+For `infer` and joint `curve`, `-o -` streams just the primary TSV.
+An explicit empirical smoother writes only parameters and optional
+`<prefix>.<method>.var_<index>.png` files. Use `--no-plots` to suppress figures.
+
+## Analyze and interpret results
+
+`analyze` combines the inference options below with one or more population models.
+Put the input first, then list methods after one flag, for example
+`--method varying_spectrum growth_smooth`. Both `analyze` and `curve` default
+to `varying_spectrum`. Each requested model contributes one selected fit.
+
+- `.curves.tsv` stores selected parameters. `.predictions.tsv` includes observed
+  proportions at measured thresholds, fitted values on a dense grid and the
+  exact zero-frequency limit. Use this table for custom figures.
+- `.summary.tsv` reports the per-mutation mean squared effect
+  $E=\sum_k p_k\sigma_k^2$ using the zero-frequency proportions, and
+  $V_M=2UE$. Supply a positive haploid rate per generation for the retained
+  target with `--mutation-rate` (required by `analyze`). Add
+  `--phenotypic-variance` for $h_M^2=V_M/V_P$. Missing scales leave the
+  corresponding estimates blank. `.components.tsv` breaks down contributions.
+- Inspect `inference_converged`, curve `converged`, `at_bound` and
+  `unstable_extrapolation` before interpreting estimates. `.metadata.json`
+  records settings and fit diagnostics. Standalone `curve` imports inference
+  diagnostics from a matching, checksum-verified metadata file when available.
+  Otherwise inference convergence is unknown.
+
+### Chromosomes and influence
+
+For `infer` or `analyze`, specify either `--chr-col CHR` or
+`--chr-from-var-id locus` (the chromosome precedes the first colon).
+Either flag restricts input to 1–22 or chr1–chr22, case insensitive, before
+validation of effect values and selection of the MAF grid. Dropped rows
+generate a warning. Without either flag there is no chromosome filter.
+
+`analyze --loco` requires one chromosome option and at least two retained
+autosomes. It repeats inference and curve fitting sequentially for each
+observed autosome omitted, recomputing the automatic grid minimum and
+holding the supplied rate and phenotypic variance fixed. In `.loco.tsv`,
+`delta` is deletion $V_M$ minus full-data $V_M$. `relative_delta` divides
+this difference by full-data $V_M$ when nonzero. These measure influence.
+No confidence intervals or standard errors are calculated.
+
+!!! warning
+    Failed deletions retain a row with a reason and blank estimates.
+    Iteration-limited fits keep finite estimates with a warning. Review the
+    status and diagnostic columns even when the command exits successfully.
+    If every deletion fails, the CLI writes the results and exits with code 1.
 
 ## `infer` Options
 
 Input and output:
 
 - `sumstats` input path
-- `-o, --output` output TSV path (defaults to stdout)
 
 File output is written atomically after successful processing. The output must
 not refer to the input file, including through a symlink or hardlink. These
@@ -51,12 +113,11 @@ and MAF for refits. Check stderr before using the TSV downstream.
 ## `curve` Options
 
 - `data` input TSV from `mutvar infer`
-- `-o, --output` output TSV path (defaults to stdout)
-- Independent `--method` choices include `sigmoid` (default), `isotonic`, `mono_spline`, `invlog_linear`,
+- Independent `--method` choices include `sigmoid`, `isotonic`, `mono_spline`, `invlog_linear`,
   `invlog_logit`, or `invlog_sigmoid`
 - Joint `--method` choices are `constant_size_cutoff`, `constant_size_smooth`,
   `growth_cutoff`, `growth_smooth`, and `varying_spectrum`.
-- `--fit-only` skips PNG generation
+- `--no-plots` (alias `--fit-only`) skips figure generation
 - `--fix-singletons` fixes a component's mutation share to its sole positive
   observation in joint fits. By default all shares are estimated.
 
@@ -84,7 +145,7 @@ The `varying_spectrum` fit reports a shared `transition_maf` with blank `var0`.
 
 Output:
 
-- `--output-prefix` required filename prefix
+- `--output-prefix` remains an alias for `--output`
 - `--output-dir` output directory
 
 Core:
