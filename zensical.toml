@@ -6,9 +6,8 @@ site_url = "https://quattro.github.io/mut_var/"
 repo_url = "https://github.com/quattro/mut_var"
 repo_name = "quattro/mut_var"
 edit_uri = ""
-docs_dir = "docs/site"
 site_dir = "site"
-extra_css = ["_static/custom_css.css"]
+extra_css = ["_static/custom.css"]
 extra_javascript = ["_static/mathjax.js", "https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"]
 nav = [
     { Home = "index.md" },
@@ -23,7 +22,6 @@ nav = [
 variant = "classic"
 features = ["navigation.sections", "toc.integrate", "header.autohide"]
 favicon = "_static/favicon.png"
-custom_dir = "docs_theme/overrides"
 
 [[project.theme.palette]]
 scheme = "default"

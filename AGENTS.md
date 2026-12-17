@@ -66,7 +66,7 @@ uv run --frozen zensical build --strict --clean
 ## Documentation
 
 - Update tests, docstrings and user-facing docs alongside changes to defaults,
-  output schemas, failure handling or side effects. Edit `docs/site/` for the
+  output schemas, failure handling or side effects. Edit `docs/` for the
   documentation website. The root `site/` directory is generated.
 - Use raw docstrings on public CLI, pipeline and numerics entrypoints. Use
   `**Arguments:**`, `**Returns:**` and `**Raises:**` or `**Failure Modes:**`,

@@ -38,9 +38,10 @@ uv run --frozen zensical build --strict
 uv run --frozen zensical serve
 ```
 
-Configuration lives in `zensical.toml`, pages in `docs/site/`, and theme overrides
-in `docs_theme/`. Generated HTML goes to the ignored root `site/` directory.
-The documentation source directory is tracked. API pages inspect the installed
+Zensical reads the pages in `docs/` and the theme settings in `zensical.toml`.
+The stylesheet, favicon and MathJax configuration live in `docs/_static/`.
+Generated HTML goes to the ignored root `site/` directory.
+API pages inspect the installed
 package, so the Cython extension must build before generating the reference.
 
 Use `--clean` only in a disposable checkout: Zensical may clear `.cache/`, which

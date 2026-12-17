@@ -26,7 +26,7 @@ uv run --frozen zensical build --strict
 uv build
 ```
 
-See [Contributing](docs/site/contributing.md) for lint/type checks, local docs
+See [Contributing](docs/contributing.md) for lint/type checks, local docs
 preview, native wheel builds, and release configuration.
 
 ## Estimate mutational variance
@@ -62,7 +62,7 @@ mutvar curve mutvar.inference.tsv --fit-only
 These commands save inference, fitted parameters, predictions, per-model summaries,
 component contributions and metadata. Use `-o -` for the primary TSV on stdout.
 Add `--loco` to `analyze` with `--chr-col CHR` or `--chr-from-var-id locus`
-to refit after omitting each retained autosome. See the [CLI reference](docs/site/cli.md)
+to refit after omitting each retained autosome. See the [CLI reference](docs/cli.md)
 for filtering, file names, warnings and interpretation.
 
 ## Validation Contract

@@ -8,11 +8,6 @@
 - Pipeline APIs: `run_analysis_pipeline`, `run_inference_pipeline`, `run_curve_pipeline`, and `run_simulation_pipeline`.
 - Numerics status contract: `mut_var.types.Solution.result` is the canonical success/failure signal.
 
-## Project Documentation Layout
-
-- Published Zensical pages are stored in `docs/site/`.
-- Design and implementation artifacts are kept under `docs/design-plans/` and `docs/reviews/`.
-
 ## Next Steps
 
 - Start with [Installation](install.md).

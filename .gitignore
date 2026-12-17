@@ -7,6 +7,7 @@ data/
 tmp
 tmp.*
 *.png
+!/docs/_static/favicon.png
 
 # autogen from cython
 *.c
