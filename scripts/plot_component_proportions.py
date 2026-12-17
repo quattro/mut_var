@@ -1,6 +1,7 @@
+"""Compare simulated and inferred mixture weights across frequency thresholds."""
+
 from __future__ import annotations
 
-# pattern: Imperative Shell
 import argparse
 import math
 
@@ -12,6 +13,8 @@ import polars as pl
 
 
 class PlotConfig(NamedTuple):
+    """Input tables, component matching strategy and figure output settings."""
+
     truth_path: Path | None
     infer_path: Path
     output_dir: Path
@@ -23,12 +26,14 @@ class PlotConfig(NamedTuple):
 
 
 def _validate_columns(df: pl.DataFrame, required: set[str], label: str) -> None:
+    """Identify missing columns by source table before comparing components."""
     missing = sorted(required.difference(df.columns))
     if missing:
         raise ValueError(f"{label} is missing required columns: {', '.join(missing)}")
 
 
 def _truth_component_centers(truth_df: pl.DataFrame) -> dict[int, float]:
+    """Estimate each simulated variance scale by averaging its realized variances."""
     centers_df = truth_df.group_by("component").agg(pl.col("sigma2").mean().alias("mean_sigma2")).sort("component")
     if centers_df.height == 0:
         raise ValueError("truth data has no components")
@@ -41,6 +46,7 @@ def _build_comparison_dataframe(
     *,
     maf_min: float,
 ) -> tuple[pl.DataFrame, list[tuple[float, str]]]:
+    """Match inferred variance scales to simulated components and compare threshold weights."""
     truth_centers = _truth_component_centers(truth_df)
     truth_centers_log = {component: math.log(max(value, 1e-300)) for component, value in truth_centers.items()}
 
@@ -127,6 +133,7 @@ def _build_inferred_component_dataframe(
     *,
     maf_min: float,
 ) -> tuple[pl.DataFrame, list[tuple[float, str]]]:
+    """Retain each inferred signal separately for plotting across MAF thresholds."""
     filtered = infer_df.filter(pl.col("maf") >= maf_min).filter(pl.col("var0") > 0.0)
     if filtered.height == 0:
         raise ValueError("no inferred non-null components available after filtering")
@@ -175,6 +182,7 @@ def _build_inferred_component_dataframe(
 
 
 def _render_vs_maf_plot(compare_df: pl.DataFrame, *, axis_min: float, axis_max: float, output_path: Path) -> None:
+    """Plot simulated and matched component proportions against MAF."""
     components = sorted(
         int(value) for value in compare_df.select("component").unique().get_column("component").to_list()
     )
@@ -233,6 +241,7 @@ def _render_inferred_components_vs_maf_plot(
     axis_max: float,
     output_path: Path,
 ) -> None:
+    """Plot separate trajectories for the inferred variance components."""
     components = sorted(
         int(value) for value in infer_component_df.select("component").unique().get_column("component").to_list()
     )
@@ -270,6 +279,7 @@ def _render_inferred_components_vs_maf_plot(
 
 
 def _render_scatter_plot(compare_df: pl.DataFrame, *, axis_min: float, axis_max: float, output_path: Path) -> None:
+    """Compare inferred and simulated proportions against the identity line."""
     components = sorted(
         int(value) for value in compare_df.select("component").unique().get_column("component").to_list()
     )
@@ -316,6 +326,7 @@ def _render_scatter_plot(compare_df: pl.DataFrame, *, axis_min: float, axis_max:
 
 
 def _build_summary(compare_df: pl.DataFrame) -> pl.DataFrame:
+    """Aggregate matching error and assigned mass by simulated component."""
     return (
         compare_df.with_columns((pl.col("inferred_proportion") - pl.col("simulated_proportion")).abs().alias("abs_err"))
         .group_by("component")
@@ -333,6 +344,7 @@ def _build_summary(compare_df: pl.DataFrame) -> pl.DataFrame:
 
 
 def _build_inferred_summary(infer_component_df: pl.DataFrame) -> pl.DataFrame:
+    """Summarize each inferred component across thresholds."""
     return (
         infer_component_df.group_by("component")
         .agg(
@@ -347,6 +359,7 @@ def _build_inferred_summary(infer_component_df: pl.DataFrame) -> pl.DataFrame:
 
 
 def run_plotting(config: PlotConfig) -> dict[str, Path]:
+    """Write comparison tables and plots and return the paths by artifact name."""
     if not config.infer_path.exists():
         raise FileNotFoundError(f"infer file does not exist: {config.infer_path}")
     if config.axis_min >= config.axis_max:
@@ -434,6 +447,7 @@ def run_plotting(config: PlotConfig) -> dict[str, Path]:
 
 
 def parse_args(argv: list[str] | None = None) -> PlotConfig:
+    """Parse plotting options into a configuration for the selected component mode."""
     parser = argparse.ArgumentParser(description="Plot inferred vs simulated component proportions.")
     parser.add_argument(
         "--truth",
@@ -493,6 +507,7 @@ def parse_args(argv: list[str] | None = None) -> PlotConfig:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the comparison and report the output paths."""
     config = parse_args(argv)
     outputs = run_plotting(config)
     for label, path in outputs.items():

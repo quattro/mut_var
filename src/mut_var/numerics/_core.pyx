@@ -2,14 +2,13 @@
 """
 Cython hot path for mix-SQP: gradient, Hessian, objective, and line search.
 
-All functions that scale with n (number of observations) live here.
-BLAS routines via scipy.linalg.cython_blas with preallocated Fortran-order
-workspaces. All hot-path functions are nogil.
+The kernels use scipy.linalg.cython_blas with preallocated workspaces.
+Buffer checks run before raw pointer access. Explicit arithmetic loops
+release the GIL.
 
 L must always be passed as a Fortran-order (column-major) float64 array.
 """
 
-cimport cython
 import numpy as np
 cimport numpy as cnp
 from libc.math cimport log, sqrt
@@ -22,7 +21,8 @@ DTYPE = np.float64
 
 
 cdef void _check_buffers(cnp.ndarray L, cnp.ndarray x, cnp.ndarray w, double w_sum, cnp.ndarray q) except *:
-    # BLAS takes raw pointers, unit vector strides and 32-bit dimensions.
+    """Validate matrix dimensions, layout and workspace sizes before calling BLAS."""
+    # The BLAS dimensions below are cast to signed C integers.
     if not (0 < L.shape[0] <= INT_MAX and 0 < L.shape[1] <= INT_MAX):
         raise ValueError("invalid BLAS dimensions")
     if not L.flags.f_contiguous or not L.flags.aligned:
@@ -35,6 +35,7 @@ cdef void _check_buffers(cnp.ndarray L, cnp.ndarray x, cnp.ndarray w, double w_s
 
 
 cdef void _check_vector(cnp.ndarray a, Py_ssize_t size, bint output) except *:
+    """Check unit-stride BLAS vectors and require writable output storage."""
     if a.shape[0] != size or not a.flags.c_contiguous or not a.flags.aligned or (output and not a.flags.writeable):
         raise ValueError("invalid BLAS vector length, layout or writability")
 
@@ -69,6 +70,10 @@ def compute_grad_hess(
     Gradient:  ``g_k = -(1/W) sum_j w_j L[j,k] / (Lx)[j] + 1``
     Hessian:   ``H_kl = (1/W) sum_j w_j L[j,k] L[j,l] / (Lx)[j]^2``
     where ``W = sum(w)``.
+
+    **Raises:**
+
+    - `ValueError` for invalid buffer dimensions, layout or total weight.
     """
     _check_buffers(L, x, w, w_sum, q)
     cdef int n = L.shape[0]
@@ -135,7 +140,7 @@ def compute_objective(
     cnp.ndarray[DTYPE_t, ndim=1] w not None,
     double w_sum,
     cnp.ndarray[DTYPE_t, ndim=1] q not None,
-) -> double:
+) -> float:
     r"""Evaluate the weighted nonneg-reformulated objective f̃ at x.
 
     **Arguments:**
@@ -149,6 +154,10 @@ def compute_objective(
     **Returns:**
 
     - ``f̃(x) = -(1/W) sum_j w_j log((Lx)_j) + sum_k x_k``
+
+    **Raises:**
+
+    - `ValueError` for invalid buffer dimensions, layout or total weight.
     """
     _check_buffers(L, x, w, w_sum, q)
     cdef int n = L.shape[0]
@@ -187,7 +196,7 @@ def line_search(
     double rho = 0.5,
     double c = 1e-4,
     int max_iter = 50,
-) -> double:
+) -> float:
     r"""Armijo backtracking line search for the weighted nonneg-reformulated objective.
 
     **Arguments:**
@@ -208,7 +217,12 @@ def line_search(
 
     **Returns:**
 
-    - Step size satisfying the Armijo condition, or the smallest tried.
+    - The accepted step size. After exhausting the trials, return the next
+      reduced step, which has not been evaluated.
+
+    **Raises:**
+
+    - `ValueError` for invalid buffer dimensions, layout or total weight.
     """
     _check_buffers(L, x, w, w_sum, q)
     cdef int n = L.shape[0]

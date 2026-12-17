@@ -1,8 +1,10 @@
+"""Load and validate summary statistics and convert between tables and numerical arrays."""
+
 from __future__ import annotations
 
-# pattern: Imperative Shell
 import logging
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -77,10 +79,13 @@ def _load_observations(
     chr_from_var_id: str | None,
     log: logging.Logger,
 ) -> tuple[InferenceArrays, np.ndarray | None, int]:
+    """Return aligned inference arrays, optional autosome labels and the unfiltered row count."""
     if chr_col is not None and chr_from_var_id is not None:
         raise ValueError("choose either --chr-col or --chr-from-var-id")
     if "" in (chr_col, chr_from_var_id):
         raise ValueError("chromosome column name cannot be empty")
+    # Delay numeric parsing until after filtering. Non-autosomal rows can
+    # contain missing-value codes that are invalid in the retained sample.
     column = chr_col or chr_from_var_id
     df = read_sumstats(path, columns=[af_col, beta_col, se_col, column]) if column else read_sumstats(path)
     total = df.height
@@ -105,11 +110,11 @@ def _load_observations(
             raise ValueError("no autosomal observations remain (expected 1-22 or chr1-chr22)")
         chromosomes = labels.filter(keep).cast(pl.Int8).to_numpy()
         df = df.filter(keep)
-        df = df.with_columns(_as_numeric_column(df, name) for name in (af_col, beta_col, se_col))
     validate_required_columns(df, af_col, beta_col, se_col)
-    validate_numeric_columns(df, af_col, beta_col, se_col)
-    validate_sumstats_domain(df, af_col, se_col)
-    selected = df.select([af_col, beta_col, se_col])
+    # Each cast and finiteness check scans a full column. Reuse the converted
+    # series for both domain validation and the final array conversion.
+    selected = pl.DataFrame([_as_numeric_column(df, name) for name in (af_col, beta_col, se_col)])
+    _check_domain(selected[af_col], selected[se_col])
     return to_inference_arrays(selected, af_col, beta_col, se_col), chromosomes, total
 
 
@@ -131,6 +136,7 @@ def validate_required_columns(
 
 
 def _as_numeric_column(df: pl.DataFrame, col_name: str) -> pl.Series:
+    """Reject empty, missing and nonfinite values before passing a float column to NumPy."""
     series = df.get_column(col_name)
     if series.len() == 0:
         raise ValueError(f"column '{col_name}' is empty.")
@@ -140,7 +146,7 @@ def _as_numeric_column(df: pl.DataFrame, col_name: str) -> pl.Series:
 
     try:
         numeric = series.cast(pl.Float64, strict=True)
-    except Exception as exc:
+    except (pl.exceptions.PolarsError, TypeError, ValueError) as exc:
         raise ValueError(f"column '{col_name}' must contain numeric values only.") from exc
 
     if not bool(numeric.is_finite().all()):
@@ -161,16 +167,18 @@ def validate_numeric_columns(
 
 def validate_sumstats_domain(df: pl.DataFrame, af_col: str, se_col: str) -> None:
     r"""Validate domain constraints (`AF in [0, 1]`, `SE > 0`)."""
-    af = _as_numeric_column(df, af_col)
-    se = _as_numeric_column(df, se_col)
+    _check_domain(_as_numeric_column(df, af_col), _as_numeric_column(df, se_col))
 
+
+def _check_domain(af: pl.Series, se: pl.Series) -> None:
+    """Check the ranges of already validated, finite frequency and error columns."""
     af_oor = int(((af < 0.0) | (af > 1.0)).sum())
     if af_oor > 0:
-        raise ValueError(f"Column '{af_col}' must be within [0, 1]. Found {af_oor} out-of-range row(s).")
+        raise ValueError(f"Column '{af.name}' must be within [0, 1]. Found {af_oor} out-of-range row(s).")
 
     se_nonpositive = int((se <= 0.0).sum())
     if se_nonpositive > 0:
-        raise ValueError(f"Column '{se_col}' must be strictly positive. Found {se_nonpositive} non-positive row(s).")
+        raise ValueError(f"Column '{se.name}' must be strictly positive. Found {se_nonpositive} non-positive row(s).")
 
 
 def validate_maf_grid(lowest: Any, highest: Any, num_breaks: Any) -> None:
@@ -220,7 +228,7 @@ def build_maf_masks(af: np.ndarray, maf_grid: np.ndarray) -> np.ndarray:
     )
 
 
-def payload_to_long_dataframe(payload: dict[str, object] | Any) -> pl.DataFrame:
+def payload_to_long_dataframe(payload: Mapping[str, object]) -> pl.DataFrame:
     r"""Normalize numerics payload mappings into the long-format output dataframe."""
     columns = {}
     for name, values in payload.items():

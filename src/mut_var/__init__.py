@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2025-present Nicholas Mancuso <nmancuso@usc.edu>
 #
 # SPDX-License-Identifier: MIT
-# pattern: Functional Core
+
+"""Public mutation-variance workflows, configuration and result types."""
 
 from importlib.metadata import PackageNotFoundError, version  # pragma: no cover
 

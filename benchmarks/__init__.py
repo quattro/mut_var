@@ -1,1 +1,1 @@
-# Benchmark helpers and scripts
+"""Optional performance measurements for the inference pipeline."""

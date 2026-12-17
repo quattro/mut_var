@@ -22,6 +22,7 @@ from mut_var.types import InferenceConfig
 
 
 def _validate_scales(mutation_rate: float | None, phenotypic_variance: float | None) -> None:
+    """Check positive finite scales and require a mutation rate when scaling by phenotype variance."""
     for name, value in (("mutation_rate", mutation_rate), ("phenotypic_variance", phenotypic_variance)):
         if value is not None and (
             isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(value) or value <= 0
@@ -32,6 +33,7 @@ def _validate_scales(mutation_rate: float | None, phenotypic_variance: float | N
 
 
 def _validate_methods(methods: Sequence[JointCurveMethod], fix_singletons: bool) -> None:
+    """Require distinct joint models and an explicit boolean singleton policy."""
     if not methods or any(m not in get_args(JointCurveMethod) for m in methods):
         raise ValueError("choose at least one population-genetic curve method")
     if len(set(methods)) != len(methods):
@@ -66,6 +68,8 @@ def summarize_mutational_effects(
         raise ValueError("expected nonempty method, var0, param_name and param_value columns")
     summaries = []
     components = []
+    # A shared transition has no variance. Keep it outside the component
+    # mapping so it cannot contribute to the weighted second moment.
     for frame in parameters.select(fields).partition_by("method", maintain_order=True):
         method = frame["method"][0]
         if method not in get_args(JointCurveMethod):
@@ -98,7 +102,8 @@ def summarize_mutational_effects(
             raise ValueError("mutation proportions must sum to one")
         moment = sum(v * p for v, p in prob.items())
 
-        def scaled(x: float):
+        def scaled(x: float) -> tuple[float | None, float | None]:
+            """Convert a second moment or component contribution to the requested diploid scales."""
             vm = None if mutation_rate is None else 2 * mutation_rate * x
             h = None if vm is None or phenotypic_variance is None else vm / phenotypic_variance
             if any(z is not None and not np.isfinite(z) for z in (x, vm, h)):
@@ -144,12 +149,14 @@ def summarize_mutational_effects(
 
 
 def _predictions(joint: _JointFit) -> pl.DataFrame:
+    """Combine measured thresholds, a dense positive grid and the exact zero-frequency limit."""
     t = joint.maf
     # Include all measured thresholds without rounding and the exact zero limit.
     positive = t[t > 0]
     space = np.unique(np.r_[0.0, t, np.geomspace(positive.min(), positive.max(), 200)])
     pred = evaluate_joint_curve_fit(joint.fit, space)
     obs = np.full_like(pred, np.nan)
+    # Leave interpolated points null so plots show only measured thresholds as observations.
     obs[np.searchsorted(space, t)] = joint.values
     k = len(joint.variances)
     return pl.DataFrame(
@@ -167,6 +174,7 @@ def _predictions(joint: _JointFit) -> pl.DataFrame:
 def _summarize_fit(
     joint: _JointFit, mutation_rate: float | None, phenotypic_variance: float | None, inference_converged: bool | None
 ) -> SummaryArtifacts:
+    """Attach solver flags and observed-grid residual diagnostics to one model summary."""
     tables = summarize_mutational_effects(
         joint.parameters, mutation_rate=mutation_rate, phenotypic_variance=phenotypic_variance
     )
@@ -192,6 +200,7 @@ def _fit_models(
     log: logging.Logger,
     inference_stats: dict | None = None,
 ) -> AnalysisArtifacts:
+    """Fit each requested model to the same inference table and collect its selected estimates."""
     _validate_methods(methods, fix_singletons)
     _validate_scales(mutation_rate, phenotypic_variance)
     fits = [_fit_joint(frame, m, fix_singletons, log) for m in methods]
@@ -277,6 +286,7 @@ def run_analysis_pipeline(
         raise ValueError("LOCO needs at least two retained chromosomes")
 
     def infer(subset: InferenceArrays):
+        """Recompute the data-dependent grid for each input subset."""
         return _infer_arrays(subset, cfg, lowest, highest, num_breaks, logger)
 
     frame, stats = infer(arrays)
@@ -285,6 +295,7 @@ def run_analysis_pipeline(
     if loco and chrom is not None:
 
         def estimate(df: pl.DataFrame, method: JointCurveMethod, converged: bool):
+            """Return one model summary for the current chromosome deletion."""
             fit = _fit_joint(df, method, fix_singletons, logger)
             return _summarize_fit(fit, mutation_rate, phenotypic_variance, converged).summary.row(0, named=True)
 

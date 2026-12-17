@@ -1,4 +1,5 @@
-# pattern: Imperative Shell
+"""Fit a baseline mixture and sequentially refit it over increasing MAF thresholds."""
+
 from __future__ import annotations
 
 import logging
@@ -26,15 +27,16 @@ if TYPE_CHECKING:
 
 
 def _filter_components(params: Params, threshold: float) -> tuple[Params, np.ndarray]:
-    # Drop signal components with negligible baseline weight before the refit
-    # cycle, while always retaining the null component.
+    """Retain the spike and sufficiently weighted signals, returning the original column mask."""
+    # The spike occupies column zero of pi but has no entry in mu_k or var_k.
+    # Keep the full mask for slicing the likelihood and the matching prior.
     keep = params.pi >= threshold
     keep[0] = True
     pi = params.pi[keep]
     pi_sum = np.sum(pi)
     pi = pi / pi_sum if pi_sum > 0.0 else np.ones_like(pi) / float(pi.shape[0])
     return (
-        params.__class__(
+        params._replace(
             pi=pi,
             mu_k=params.mu_k[keep[1:]],
             var_k=params.var_k[keep[1:]],
@@ -44,6 +46,7 @@ def _filter_components(params: Params, threshold: float) -> tuple[Params, np.nda
 
 
 def _build_long_payload(models: list[Params], maf_grid: np.ndarray, af: np.ndarray) -> dict[str, Any]:
+    """Flatten the ordered fits into one row per distinct threshold and variance pair."""
     maf_arr = np.asarray(maf_grid, dtype=float)
     af_arr = np.asarray(af, dtype=float)
 
@@ -84,6 +87,7 @@ def _build_long_payload(models: list[Params], maf_grid: np.ndarray, af: np.ndarr
 
 
 def _reason_from_solution(solution: Solution) -> str:
+    """Prefer the numerical failure reason when available."""
     if isinstance(solution.stats, dict):
         reason = solution.stats.get("reason")
         if isinstance(reason, str) and reason.strip():
@@ -92,6 +96,7 @@ def _reason_from_solution(solution: Solution) -> str:
 
 
 def _payload_from_solution(solution: Solution) -> Mapping[str, object]:
+    """Map solver failures to pipeline exceptions and unpack a usable inference payload."""
     if solution.result not in (RESULTS.successful, RESULTS.max_steps_reached):
         reason = _reason_from_solution(solution)
         if solution.result in (RESULTS.invalid_input, RESULTS.empty_subset):
@@ -108,16 +113,19 @@ def _solver_debug_callback(
     workflow_log: logging.Logger,
     stage: str,
 ) -> bool | Callable[..., None]:
+    """Enable iteration logging only when the workflow logger accepts debug messages."""
     if not workflow_log.isEnabledFor(logging.DEBUG):
         return False
 
     def _verbose(step: int, obj: float, **_kw: Any) -> None:
+        """Forward the objective value with its stage and step number."""
         workflow_log.debug("%s | Step: %d, obj: %.6f", stage, step, obj)
 
     return _verbose
 
 
 def _warn_iteration_limit(log: logging.Logger, stage: str, solution: Solution) -> None:
+    """Report the remaining optimality gap when an iteration-limited fit is retained."""
     stats = solution.stats or {}
     log.warning(
         "inference pipeline: %s max_steps_reached (iterations=%s, optimality_gap=%s). Using last finite iterate.",
@@ -136,6 +144,7 @@ def _run_refit_grid(
     workflow_log: logging.Logger,
     prior: np.ndarray | None = None,
 ) -> Solution:
+    """Use each retained fit to constrain the next MAF threshold and collect its diagnostics."""
     # Compress out observations that pass no MAF threshold; this shrinks every
     # submatrix slice below and keeps the solver from seeing rows that never
     # contribute to any refit.
@@ -216,7 +225,7 @@ def run_inference_pipeline(
     diagnostics: dict[str, Any] | None = None,
     log: logging.Logger | None = None,
 ) -> pl.DataFrame:
-    r"""Run the high-level inference workflow from dataframe ingress to dataframe egress.
+    r"""Fit a baseline and MAF-specific mixtures from a summary-statistics TSV.
 
     **Arguments:**
 

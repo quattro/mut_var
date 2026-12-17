@@ -21,6 +21,7 @@ def _run_loco(
     estimate: Callable[[pl.DataFrame, JointCurveMethod, bool], dict],
     log: logging.Logger,
 ) -> pl.DataFrame:
+    """Refit each autosomal deletion and retain an explicit row for every failed estimate."""
     rows = []
     for c in np.unique(chrom):
         mask = chrom != c

@@ -1,4 +1,5 @@
-# pattern: Functional Core
+"""Array-based mixture fitting, curve evaluation and simulation kernels."""
+
 from .curve_fit import (
     CurveFitResult,
     CurveMethod,

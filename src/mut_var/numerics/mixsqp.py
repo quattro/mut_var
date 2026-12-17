@@ -1,4 +1,5 @@
-# pattern: Functional Core
+"""Active-set quadratic subproblems and the shared mixture SQP iteration."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -15,6 +16,7 @@ RECOVERABLE_RESULTS = (RESULTS.successful, RESULTS.max_steps_reached)
 
 
 def _regularize_qp(H: np.ndarray, a: np.ndarray, x0: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Rescale the quadratic and add curvature while preserving the gradient direction at x0."""
     # A proximal ridge preserves the gradient at x0 while giving singular
     # Hessians curvature along their null space. A pseudoinverse alone would
     # discard those directions even when the linear term drives descent.
@@ -24,6 +26,7 @@ def _regularize_qp(H: np.ndarray, a: np.ndarray, x0: np.ndarray) -> tuple[np.nda
 
 
 def _scale_constraints(A: np.ndarray) -> np.ndarray:
+    """Remove vacuous rows and normalize each inequality by its largest coefficient."""
     # Constraint feasibility must not depend on baseline component weights.
     # Drop vacuous zero rows and make each nonzero row unit scale.
     scale = np.max(np.abs(A), axis=1)
@@ -52,6 +55,10 @@ def solve_qp_nonneg(
 
     - ``y*``: ``(m,)`` nonnegative QP step, using a small proximal ridge
       around ``x0`` to stabilize singular Hessians.
+
+    **Failure Modes:**
+
+    At the iteration limit the last iterate is returned without a convergence certificate.
     """
     # Active-set strategy: maintain W, the set of variables currently fixed to
     # zero (the "active" bound constraints). At each iteration we work only in
@@ -151,6 +158,11 @@ def solve_qp_ordered(
 
     - ``y*``: ``(m,)`` QP step satisfying both constraint families, using
       scaled constraints and a small proximal ridge around ``x0``.
+
+    **Failure Modes:**
+
+    The last iterate can be approximate at the iteration limit. The outer solver
+    checks feasibility before using it to define a search direction.
     """
     A = _scale_constraints(A)
     m = H.shape[0]
@@ -363,11 +375,13 @@ def merge_recoverable_results(*results: RESULTS) -> RESULTS:
 
 
 def _make_log_fn(verbose: bool | Callable[..., Any]) -> Callable[..., None] | None:
+    """Select a progress callback, the console reporter or silent operation."""
     if callable(verbose):
         return verbose
     if verbose is True:
 
         def _default(step: int, obj: float, **_kw: Any) -> None:
+            """Print one objective value for the low-level verbose mode."""
             print(f"Step: {step}, obj: {obj:.6f}")
 
         return _default
@@ -375,6 +389,7 @@ def _make_log_fn(verbose: bool | Callable[..., Any]) -> Callable[..., None] | No
 
 
 def _init_weights(x0: np.ndarray | None, m: int) -> np.ndarray:
+    """Validate and normalize a warm start or assign equal mass to each component."""
     if x0 is None:
         return np.ones(m) / m
     x = np.asarray(x0, dtype=float)
@@ -387,6 +402,7 @@ def _init_weights(x0: np.ndarray | None, m: int) -> np.ndarray:
 
 
 def _normalise(x: np.ndarray) -> np.ndarray:
+    """Map a nonnegative iterate to simplex weights, using uniform mass for a zero vector."""
     # mix-SQP works in a nonneg (not simplex) reformulation; the sum(x) penalty
     # drives the iterate close to the simplex, and this projection pins it.
     s = x.sum()
@@ -397,6 +413,7 @@ def _prepare_mixsqp_inputs(
     L: np.ndarray,
     w: np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray, float]:
+    """Validate row support and weights and prepare column-major likelihoods for BLAS."""
     # Row-scaling: dividing each row of L by its max does not change the
     # optimal pi (the scaling cancels in the log-likelihood ratio) but keeps
     # the individual likelihoods in a range where BLAS-level arithmetic stays
@@ -430,6 +447,7 @@ def _optimality_gap(
     w_sum: float,
     A: np.ndarray | None = None,
 ) -> tuple[float, np.ndarray]:
+    """Return the normalized objective gap bound and a feasible linear minimizer."""
     # For a convex mixture objective, the largest feasible linear decrease
     # bounds suboptimality. Unlike step size it detects a stalled inner QP.
     pi = _normalise(x)
@@ -497,76 +515,12 @@ def mix_sqp(
     - `ValueError` for incompatible dimensions or invalid likelihoods or weights.
     """
     L = np.asarray(L, dtype=float)
-    _n, m = L.shape
+    _, m = L.shape
     L_f, w_arr, w_sum = _prepare_mixsqp_inputs(L, w)
 
     x = _init_weights(x0, m)
 
-    # Preallocate workspaces passed into the Cython hot path to avoid repeated
-    # allocation inside the loop. g and H receive gradient/Hessian in-place;
-    # q and B are intermediate buffers reused across iterations.
-    g = np.zeros(m)
-    H = np.zeros((m, m), order="F")
-    q = np.zeros(L.shape[0])
-    B = np.zeros((L.shape[0], m), order="F")
-    x_try = np.zeros(m)
-
-    f = compute_objective(L_f, x, w_arr, w_sum, q.copy())
-    log_fn = _make_log_fn(verbose)
-
-    converged = False
-    n_iter = 0
-    fallback_vertex: np.ndarray | None = None
-    gap = float("inf")
-    for iteration in range(max_iter):
-        # Outer SQP step: approximate the objective locally by a quadratic
-        # using the current gradient g and Hessian H, then solve that QP.
-        compute_grad_hess(L_f, x, w_arr, w_sum, g, H, q, B)
-
-        # The local QP is: min 1/2 y'Hy + y'a  s.t.  y >= 0
-        # where a = g - Hx shifts the quadratic so the unconstrained minimiser
-        # is at y = x (i.e. we're computing a displacement from x).
-        a = g - H @ x
-        if fallback_vertex is None:
-            y_star = solve_qp_nonneg(H, a, x.copy(), max_iter=inner_max_iter)
-            p = y_star - x
-        else:
-            # The QP stalled away from stationarity. Its linearized objective
-            # supplies a feasible descent direction for the same line search.
-            p = fallback_vertex - x
-            fallback_vertex = None
-
-        # Armijo backtracking line search along p to ensure sufficient decrease.
-        alpha = line_search(L_f, x, w_arr, w_sum, p, f, g, q.copy(), x_try.copy())
-        x_new = np.maximum(x + alpha * p, 0.0)
-        f_new = compute_objective(L_f, x_new, w_arr, w_sum, q.copy())
-
-        if log_fn is not None:
-            log_fn(step=iteration + 1, obj=float(f_new))
-
-        # Two-pronged convergence: the iterate stops moving AND the objective
-        # stops improving. Either alone is insufficient (a degenerate step can
-        # be small even when the objective is still descending, and vice versa).
-        step_norm = np.max(np.abs(x_new - x))
-        f_diff = abs(f_new - f)
-        step_converged = step_norm <= (atol + rtol)
-        objective_converged = f_diff <= (atol + rtol * max(1.0, abs(f_new)))
-        x = x_new
-        f = f_new
-        n_iter = iteration + 1
-
-        if step_converged and objective_converged:
-            gap, vertex = _optimality_gap(L_f, x, w_arr, w_sum)
-            if gap <= atol + rtol:
-                converged = True
-                break
-            fallback_vertex = vertex
-
-    pi = _normalise(x)
-    if not converged:
-        gap, _ = _optimality_gap(L_f, pi, w_arr, w_sum)
-    f = compute_objective(L_f, pi, w_arr, w_sum, q)
-    return pi, {"converged": converged, "n_iter": n_iter, "objective": float(f), "optimality_gap": gap}
+    return _run_sqp(L_f, w_arr, w_sum, x, None, max_iter, atol, rtol, inner_max_iter, verbose)
 
 
 def mix_sqp_ordered(
@@ -585,8 +539,8 @@ def mix_sqp_ordered(
 
     Identical to :func:`mix_sqp` except the inner QP is solved subject to the
     additional linear inequality ``A y <= 0``, which is used in the refit stage
-    to cap the null component and preserve the relative component ordering from
-    the previous fit. See :func:`build_constraints_matrix` for how ``A`` is
+    to preserve the previous fit's enrichment ordering and optionally impose
+    a floor on the null component. See :func:`build_constraints_matrix` for how ``A`` is
     constructed.
 
     **Arguments:**
@@ -612,10 +566,11 @@ def mix_sqp_ordered(
 
     **Raises:**
 
-    - `ValueError` for incompatible dimensions or invalid likelihoods or weights.
+    - `ValueError` for incompatible dimensions or invalid likelihoods, constraints or weights.
+    - `RuntimeError` if the optimality check fails or the final iterate is infeasible.
     """
     L = np.asarray(L, dtype=float)
-    _n, m = L.shape
+    _, m = L.shape
     A = np.asarray(A, dtype=float)
     if A.ndim != 2 or A.shape[1] != m or not np.isfinite(A).all():
         raise ValueError("expected finite constraints with one column per component")
@@ -628,14 +583,32 @@ def mix_sqp_ordered(
     if x0 is not None:
         x = _init_weights(x0, m)
 
-    # Preallocated workspaces; same layout as mix_sqp.
+    return _run_sqp(L_f, w_arr, w_sum, x, A, max_iter, atol, rtol, inner_max_iter, verbose)
+
+
+def _run_sqp(
+    L_f: np.ndarray,
+    w_arr: np.ndarray,
+    w_sum: float,
+    x: np.ndarray,
+    A: np.ndarray | None,
+    max_iter: int,
+    atol: float,
+    rtol: float,
+    inner_max_iter: int,
+    verbose: bool | Callable[..., Any],
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Iterate on prepared likelihoods, enforcing optional scaled ordering constraints."""
+    n, m = L_f.shape
+    # The BLAS kernels overwrite q and x_try before reading them. Sharing these
+    # buffers avoids copying an observation-length vector at every evaluation.
     g = np.zeros(m)
     H = np.zeros((m, m), order="F")
-    q = np.zeros(L.shape[0])
-    B = np.zeros((L.shape[0], m), order="F")
+    q = np.zeros(n)
+    B = np.zeros((n, m), order="F")
     x_try = np.zeros(m)
 
-    f = compute_objective(L_f, x, w_arr, w_sum, q.copy())
+    f = compute_objective(L_f, x, w_arr, w_sum, q)
     log_fn = _make_log_fn(verbose)
 
     converged = False
@@ -643,29 +616,38 @@ def mix_sqp_ordered(
     fallback_vertex: np.ndarray | None = None
     gap = float("inf")
     for iteration in range(max_iter):
+        # Outer SQP step: approximate the objective locally by a quadratic
+        # using the current gradient g and Hessian H, then solve that QP.
         compute_grad_hess(L_f, x, w_arr, w_sum, g, H, q, B)
 
-        # Local QP with both bound and refit constraints:
-        #   min 1/2 y'Hy + y'a   s.t.   y >= 0,  Ay <= 0
-        a = g - H @ x
         if fallback_vertex is None:
-            y_star = solve_qp_ordered(H, a, A, x.copy(), max_iter=inner_max_iter)
-            # Never accept an infeasible QP direction, even when a numerical
-            # solve silently loses one of its active constraints.
-            if A.shape[0] and np.max(A @ _normalise(y_star)) > 1e-12:
-                _, y_star = _optimality_gap(L_f, x, w_arr, w_sum, A)
+            # In absolute coordinates y, the quadratic must have gradient g at x.
+            a = g - H @ x
+            if A is None:
+                y_star = solve_qp_nonneg(H, a, x.copy(), max_iter=inner_max_iter)
+            else:
+                y_star = solve_qp_ordered(H, a, A, x.copy(), max_iter=inner_max_iter)
+                # A numerical solve can lose an active constraint. Fall back to
+                # a feasible vertex before searching along the proposed direction.
+                if A.shape[0] and np.max(A @ _normalise(y_star)) > 1e-12:
+                    _, y_star = _optimality_gap(L_f, x, w_arr, w_sum, A)
             p = y_star - x
         else:
+            # The QP stalled away from stationarity. Its linearized objective
+            # supplies a feasible descent direction for the same line search.
             p = fallback_vertex - x
             fallback_vertex = None
 
-        alpha = line_search(L_f, x, w_arr, w_sum, p, f, g, q.copy(), x_try.copy())
+        # Armijo backtracking line search along p to ensure sufficient decrease.
+        alpha = line_search(L_f, x, w_arr, w_sum, p, f, g, q, x_try)
         x_new = np.maximum(x + alpha * p, 0.0)
-        f_new = compute_objective(L_f, x_new, w_arr, w_sum, q.copy())
+        f_new = compute_objective(L_f, x_new, w_arr, w_sum, q)
 
         if log_fn is not None:
             log_fn(step=iteration + 1, obj=float(f_new))
 
+        # Small steps and objective changes trigger the more expensive gap
+        # check. A stalled inner QP can satisfy both without being optimal.
         step_norm = np.max(np.abs(x_new - x))
         f_diff = abs(f_new - f)
         step_converged = step_norm <= (atol + rtol)
@@ -676,16 +658,15 @@ def mix_sqp_ordered(
 
         if step_converged and objective_converged:
             gap, vertex = _optimality_gap(L_f, x, w_arr, w_sum, A)
-            feasible = not A.shape[0] or np.max(A @ _normalise(x)) <= 1e-10
+            feasible = A is None or not A.shape[0] or np.max(A @ _normalise(x)) <= 1e-10
             if feasible and gap <= atol + rtol:
                 converged = True
                 break
             fallback_vertex = vertex
 
     pi = _normalise(x)
-    # A max-iteration output is also consumed by the pipeline: feasibility
-    # must hold for every returned fit, not only converged ones.
-    if A.shape[0] and np.max(A @ pi) > 1e-10:
+    # Downstream refits also consume finite estimates at the iteration limit.
+    if A is not None and A.shape[0] and np.max(A @ pi) > 1e-10:
         raise RuntimeError("Ordered mixture fit returned infeasible proportions")
     if not converged:
         gap, _ = _optimality_gap(L_f, pi, w_arr, w_sum, A)

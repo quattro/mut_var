@@ -1,3 +1,5 @@
+"""Workflows that validate inputs and translate numerical results into tables."""
+
 from mut_var.types import InferenceConfig, SimulationConfig
 
 from .analysis import run_analysis_pipeline, summarize_mutational_effects

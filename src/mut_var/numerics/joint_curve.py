@@ -17,6 +17,8 @@ JointCurveMethod = Literal[
 
 
 class JointCurveFitResult(NamedTuple):
+    """Zero-frequency shares, selection scales and an optional shared transition threshold."""
+
     method: JointCurveMethod
     mutation_proportion: np.ndarray
     selection: np.ndarray
@@ -62,6 +64,7 @@ def _log_weights(fit: JointCurveFitResult, maf: np.ndarray):
 
 
 def _thresholds(maf):
+    """Validate a one-dimensional vector of evaluation or fitting thresholds."""
     t = np.asarray(maf, dtype=float)
     if t.ndim != 1 or not np.isfinite(t).all() or np.any((t < 0) | (t >= 1)):
         raise ValueError("expected a finite MAF vector in [0, 1)")
@@ -161,6 +164,7 @@ def fit_joint_curve_model(
 
 
 def _optimize(t: np.ndarray, y: np.ndarray, method: JointCurveMethod, fixed: np.ndarray) -> Solution:
+    """Search deterministic starting points and assess sensitivity across near-optimal fits."""
     k = y.shape[1]
     positive = y > 0
     free = np.flatnonzero(~fixed)
@@ -182,6 +186,7 @@ def _optimize(t: np.ndarray, y: np.ndarray, method: JointCurveMethod, fixed: np.
 
     # One reference logit removes the arbitrary shift among free shares.
     def decode(q, order):
+        """Recover normalized free shares and positive scales from optimizer coordinates."""
         log_p = np.log(shares, where=fixed, out=np.zeros(k))
         log_p[order] = np.log(remaining) + log_softmax(np.r_[q[:n], 0.0])
         p = shares.copy()
@@ -190,6 +195,7 @@ def _optimize(t: np.ndarray, y: np.ndarray, method: JointCurveMethod, fixed: np.
         return JointCurveFitResult(method, p, np.exp(q[n : n + k]), tc), log_p
 
     def objective(q, order):
+        """Return summed cross-entropy and its gradient in the optimizer coordinates."""
         fit, log_p = decode(q, order)
         log_w, ds, dc = _log_weights(fit, t)
         log_pred = log_softmax(log_p + log_w, axis=1)
@@ -206,6 +212,7 @@ def _optimize(t: np.ndarray, y: np.ndarray, method: JointCurveMethod, fixed: np.
     candidates = []
 
     def run_start(scale, order):
+        """Retain finite converged or iteration-limited fits for one initialization."""
         initial = np.log(np.maximum(y[np.argmin(t), order], 1e-10))
         s = np.minimum(scale / np.maximum(last, scale_floor), upper * 0.98)
         start = np.r_[initial[:n] - initial[-1], np.log(s)]

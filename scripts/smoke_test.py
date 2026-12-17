@@ -1,4 +1,3 @@
-# pattern: Imperative Shell
 """Check an installed distribution, including its Cython/BLAS extension and CLI."""
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ from mut_var.types import RESULTS
 
 
 def main() -> None:
+    """Exercise the installed solver, curve evaluator and command-line entrypoint."""
     weights, info = mix_sqp(np.tile([1.0, 2.0], (10, 1)))
     assert info["converged"]
     np.testing.assert_allclose(weights, [0.0, 1.0], atol=1e-6)

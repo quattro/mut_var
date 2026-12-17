@@ -1,6 +1,7 @@
+"""Fit and evaluate independent empirical curves on allele-frequency thresholds."""
+
 from __future__ import annotations
 
-# pattern: Functional Core
 from typing import get_args, Literal, NamedTuple
 
 import numpy as np
@@ -57,6 +58,7 @@ class CurveFitResult(NamedTuple):
 # Sigmoid fitting works in a latent unconstrained space, then decodes back to
 # bounded asymptotes and a positive midpoint on the observed MAF range.
 def _midpoint_bounds(maf: np.ndarray) -> tuple[float, float]:
+    """Return the log-frequency origin and span used to constrain the sigmoid midpoint."""
     positive = maf[maf > 0.0]
     if positive.size == 0:
         return np.log(_MAF_EPS), 1.0
@@ -71,6 +73,7 @@ def _decode_latent(
     log_mid_min: float,
     log_mid_span: float,
 ) -> np.ndarray:
+    """Transform free parameters into ordered asymptotes, rate and positive midpoint."""
     raw_left, raw_span, raw_rate, raw_mid = latent_coef
     left_asym = expit(raw_left)
     span = expit(raw_span)
@@ -85,6 +88,7 @@ def _init_latent_parameters(
     log_mid_min: float,
     log_mid_span: float,
 ) -> np.ndarray:
+    """Construct the initial sigmoid parameters in unconstrained coordinates."""
     left_init = np.clip(np.min(value), _PARAM_EPS, 1.0 - _PARAM_EPS)
     right_floor = min(left_init + _PARAM_EPS, 1.0 - _PARAM_EPS)
     right_init = np.clip(np.max(value), right_floor, 1.0 - _PARAM_EPS)
@@ -123,6 +127,7 @@ def _init_latent_parameters(
 
 
 def _count_sign_changes(value: np.ndarray) -> int:
+    """Count direction reversals while ignoring adjacent equal values."""
     diffs = np.diff(value)
     signs = np.sign(diffs)
     nonzero = signs[signs != 0]
@@ -132,6 +137,7 @@ def _count_sign_changes(value: np.ndarray) -> int:
 
 
 def _fit_diagnostics(value: np.ndarray, prediction: np.ndarray) -> dict[str, float | int | bool]:
+    """Measure residual error and flag poorly represented observations."""
     # These diagnostics feed warning-level workflow logs, so keep them simple
     # and interpretable rather than solver-specific.
     abs_error = np.abs(prediction - value)
@@ -155,12 +161,14 @@ def _fit_diagnostics(value: np.ndarray, prediction: np.ndarray) -> dict[str, flo
 
 
 def _evaluate_sigmoid_curve(maf: np.ndarray, coef: np.ndarray) -> np.ndarray:
+    """Evaluate the power-law sigmoid with a finite frequency offset at zero."""
     left_asym, right_asym, rate, midpoint = coef
     ratio = (np.clip(maf, 0.0, None) + _MAF_EPS) / (midpoint + _MAF_EPS)
     return left_asym + (right_asym - left_asym) / (1.0 + np.power(ratio, rate))
 
 
 def _evaluate_isotonic_curve(fit: CurveFitResult, maf: np.ndarray) -> np.ndarray:
+    """Look up fitted levels on the step function with constant tails."""
     # The isotonic fit is a step function on the unique support grid; for each
     # query MAF, find the largest support value <= query and return its level.
     support = fit.support
@@ -171,6 +179,7 @@ def _evaluate_isotonic_curve(fit: CurveFitResult, maf: np.ndarray) -> np.ndarray
 
 
 def _evaluate_mono_spline_curve(fit: CurveFitResult, maf: np.ndarray) -> np.ndarray:
+    """Interpolate in log frequency and clamp queries outside the fitted support."""
     # The fit is a monotone PCHIP through the isotonic-regressed levels in
     # log-MAF space. Queries outside the fitted support are clamped to the
     # nearest edge level rather than extrapolated (PCHIP extrapolation is
@@ -250,12 +259,14 @@ def evaluate_curve_fit(fit: CurveFitResult, maf: np.ndarray) -> np.ndarray:
 
 
 def _fit_sigmoid_curve_model(maf: np.ndarray, value: np.ndarray) -> Solution:
+    """Fit a bounded sigmoid using probability and log-scale residuals."""
     n_obs = int(maf.size)
 
     log_mid_min, log_mid_span = _midpoint_bounds(maf)
     init = _init_latent_parameters(maf, value, log_mid_min, log_mid_span)
 
     def residuals(latent: np.ndarray) -> np.ndarray:
+        """Stack absolute errors and lightly weighted log errors."""
         prediction = _evaluate_sigmoid_curve(maf, _decode_latent(latent, log_mid_min, log_mid_span))
         raw_res = prediction - value
         # A small log-scale residual term helps near-zero regions without
@@ -302,6 +313,7 @@ def _fit_sigmoid_curve_model(maf: np.ndarray, value: np.ndarray) -> Solution:
 
 
 def _fit_isotonic_curve_model(maf: np.ndarray, value: np.ndarray) -> Solution:
+    """Fit monotone levels on unique frequencies weighted by observation counts."""
     n_obs = int(maf.size)
     order = np.argsort(maf, kind="mergesort")
     maf_sorted = maf[order]
@@ -361,6 +373,7 @@ def _fit_isotonic_curve_model(maf: np.ndarray, value: np.ndarray) -> Solution:
 
 
 def _fit_mono_spline_curve_model(maf: np.ndarray, value: np.ndarray) -> Solution:
+    """Fit monotone knots on distinct log frequencies for cubic interpolation."""
     n_obs = int(maf.size)
     order = np.argsort(maf, kind="mergesort")
     maf_sorted = maf[order]
@@ -460,15 +473,18 @@ def _fit_invlog_sigmoid(z: np.ndarray, value: np.ndarray) -> Solution:
     middle = float(x[np.argmin(np.abs(value - 0.5 * (low + high)))])
 
     def decode(q: np.ndarray) -> tuple[float, float]:
+        """Recover the lower asymptote and available probability span."""
         lower = expit(q[0])
         span = (1 - lower) * expit(q[1])
         return lower, span
 
     def residuals(q: np.ndarray) -> np.ndarray:
+        """Return scaled prediction errors for the least-squares solver."""
         lower, span = decode(q)
         return (lower + span * expit(q[2] + q[3] * x) - value) / residual_scale
 
     def jacobian(q: np.ndarray) -> np.ndarray:
+        """Differentiate the scaled residuals with respect to the free coefficients."""
         lower, span = decode(q)
         fraction = expit(q[1])
         p = expit(q[2] + q[3] * x)
@@ -534,6 +550,7 @@ def _fit_invlog_sigmoid(z: np.ndarray, value: np.ndarray) -> Solution:
 
 
 def _fit_invlog_curve_model(maf: np.ndarray, value: np.ndarray, method: CurveMethod) -> Solution:
+    """Fit an inverse-log predictor while retaining repeated thresholds as observations."""
     z = _inverse_log_maf(maf)
     required = 4 if method == "invlog_sigmoid" else 2
     if np.unique(z).size < required:
@@ -561,9 +578,11 @@ def _fit_invlog_curve_model(maf: np.ndarray, value: np.ndarray, method: CurveMet
             residual_scale = float(np.ptp(value)) or min(mean_value, 1 - mean_value) or 1.0
 
             def residuals(coef: np.ndarray) -> np.ndarray:
+                """Return scaled prediction errors for the least-squares solver."""
                 return (expit(design @ coef) - value) / residual_scale
 
             def jacobian(coef: np.ndarray) -> np.ndarray:
+                """Differentiate the scaled residuals with respect to the free coefficients."""
                 prediction = expit(design @ coef)
                 return (prediction * (1 - prediction))[:, None] * design / residual_scale
 

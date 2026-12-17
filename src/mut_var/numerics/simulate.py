@@ -1,6 +1,7 @@
+"""Validate simulation settings and draw latent effects and noisy summary statistics."""
+
 from __future__ import annotations
 
-# pattern: Functional Core
 from typing import NamedTuple
 
 import numpy as np
@@ -9,6 +10,8 @@ from mut_var.types import RESULTS, SimulationConfig, Solution
 
 
 class SimulationArrays(NamedTuple):
+    """Aligned latent and observed quantities for each simulated variant."""
+
     row_id: np.ndarray
     af: np.ndarray
     component: np.ndarray
@@ -19,14 +22,17 @@ class SimulationArrays(NamedTuple):
 
 
 def _invalid(reason: str) -> Solution:
+    """Report a configuration error before consuming any random draws."""
     return Solution(value=None, result=RESULTS.invalid_input, stats={"reason": reason})
 
 
 def _nonfinite(reason: str) -> Solution:
+    """Report a nonfinite result from the simulation."""
     return Solution(value=None, result=RESULTS.nonfinite_objective, stats={"reason": reason})
 
 
 def _validate_simulation_inputs(config: SimulationConfig) -> Solution | None:
+    """Return an invalid-input solution on failure and None for a valid configuration."""
     if isinstance(config.seed, bool) or not isinstance(config.seed, (int, np.integer)) or config.seed < 0:
         return _invalid("seed must be a non-negative integer")
     if not isinstance(config.n_rows, int):
@@ -101,6 +107,7 @@ def _validate_simulation_inputs(config: SimulationConfig) -> Solution | None:
 
 
 def _sample_af(rng: np.random.Generator, n_rows: int, config: SimulationConfig) -> np.ndarray:
+    """Draw allele frequencies from the configured uniform or beta distribution."""
     if config.af_model == "uniform":
         return rng.uniform(
             low=float(config.af_uniform_low),
@@ -115,6 +122,7 @@ def _sample_af(rng: np.random.Generator, n_rows: int, config: SimulationConfig) 
 
 
 def _variance_link(af: np.ndarray, config: SimulationConfig) -> np.ndarray:
+    """Compute the heterozygosity multiplier for each component variance."""
     p = np.clip(af, config.af_clip_min, 1.0 - config.af_clip_min)
     maf_term = 2.0 * p * (1.0 - p)
     if config.variance_link == "none":
@@ -125,6 +133,7 @@ def _variance_link(af: np.ndarray, config: SimulationConfig) -> np.ndarray:
 
 
 def _se_from_af(af: np.ndarray, config: SimulationConfig) -> np.ndarray:
+    """Compute constant or sample-size-adjusted standard errors."""
     if config.se_model == "constant":
         return np.full(len(af), config.se_constant, dtype=float)
     p = np.clip(af, config.af_clip_min, 1.0 - config.af_clip_min)
@@ -133,6 +142,7 @@ def _se_from_af(af: np.ndarray, config: SimulationConfig) -> np.ndarray:
 
 
 def _all_finite(arrays: SimulationArrays) -> bool:
+    """Check that all simulated numerical arrays contain finite values."""
     return bool(
         np.isfinite(arrays.row_id).all()
         and np.isfinite(arrays.af).all()

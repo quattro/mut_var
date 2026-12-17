@@ -1,3 +1,5 @@
+"""Render figures from fitted values without rerunning inference or curve optimization."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,22 +19,40 @@ def render_curve_plot(
     title: str,
     output_path: str | Path,
 ) -> Path:
-    r"""Render and save a semilog fitted-curve plot, returning the written path."""
+    r"""Save one component curve and close its figure even when writing fails.
+
+    **Arguments:**
+
+    - `maf`, `value`: Observed thresholds and component proportions.
+    - `maf_space`, `fitted_values`: Evaluation grid and fitted proportions.
+    - `title`, `output_path`: Panel title and destination file.
+
+    **Returns:**
+
+    The path of the saved figure.
+
+    **Raises:**
+
+    - `ValueError` for incompatible plotting arrays or an unsupported file format.
+    - `OSError` if the directory or output file cannot be created.
+    """
     path = Path(output_path)
 
     fig, ax = plt.subplots(figsize=(6, 4))
-    ax.semilogx(maf, value, "o", label="data")
-    ax.semilogx(maf_space, fitted_values, "-", label="fit")
-    ax.set_xlabel("MAF")
-    ax.set_ylabel("Value")
-    ax.set_title(title)
-    ax.legend()
-    ax.yaxis.set_major_formatter(mticker.FormatStrFormatter("%.3e"))
-    fig.tight_layout()
+    try:
+        ax.semilogx(maf, value, "o", label="data")
+        ax.semilogx(maf_space, fitted_values, "-", label="fit")
+        ax.set_xlabel("MAF")
+        ax.set_ylabel("Value")
+        ax.set_title(title)
+        ax.legend()
+        ax.yaxis.set_major_formatter(mticker.FormatStrFormatter("%.3e"))
+        fig.tight_layout()
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=300)
-    plt.close(fig)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(path, dpi=300)
+    finally:
+        plt.close(fig)
 
     return path
 
@@ -47,6 +67,7 @@ _STYLES = {
 
 
 def _axes_style(ax):
+    """Apply common axis formatting to the joint curve and chromosome figures."""
     ax.spines[["top", "right"]].set_visible(False)
     ax.tick_params(labelsize=8)
     ax.grid(axis="y", color="#D8DDE3", linewidth=0.5)

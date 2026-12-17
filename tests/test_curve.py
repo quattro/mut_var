@@ -601,3 +601,17 @@ def test_curve_pipeline_rejects_invalid_content(tmp_path, column, bad):
     pl.DataFrame(data).write_csv(path, separator="\t")
     with pytest.raises(ValueError):
         run_curve_pipeline(str(path), method="isotonic", generate_plots=False)
+
+
+def test_component_plot_closes_figure_when_save_fails(tmp_path):
+    from matplotlib import pyplot as plt
+
+    from mut_var.plotting import render_curve_plot
+
+    # A regular file in place of the output directory forces a real write failure.
+    blocked = tmp_path / "file"
+    blocked.touch()
+    before = plt.get_fignums()
+    with pytest.raises(FileExistsError):
+        render_curve_plot([0.01], [0.2], [0.01], [0.2], "component", blocked / "plot.png")
+    assert plt.get_fignums() == before

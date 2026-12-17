@@ -1,6 +1,7 @@
+"""Fit joint or independent component curves and prepare reusable parameter tables."""
+
 from __future__ import annotations
 
-# pattern: Imperative Shell
 import logging
 
 from pathlib import Path
@@ -20,13 +21,14 @@ from mut_var.types import RESULTS, Solution
 
 
 def _to_scalar_var(variance) -> float:
-    # polars.group_by returns the group key as a tuple of key columns.
+    """Extract a variance from a scalar or single-column Polars group key."""
     if isinstance(variance, tuple):
         return float(variance[0])
     return float(variance)
 
 
 def _parameter_rows(var0: float, fit: CurveFitResult) -> list[dict[str, str | float]]:
+    """Encode coefficients or indexed support knots as method-neutral parameter rows."""
     if fit.method in ("sigmoid", "invlog_linear", "invlog_logit", "invlog_sigmoid"):
         names: tuple[str, ...]
         if fit.method == "sigmoid":
@@ -81,6 +83,7 @@ def _parameter_rows(var0: float, fit: CurveFitResult) -> list[dict[str, str | fl
 
 
 def _parameters_dataframe(rows: list[dict[str, str | float]]) -> pl.DataFrame:
+    """Preserve column order and types even when no parameters were fitted."""
     if not rows:
         return pl.DataFrame(
             schema={
@@ -94,6 +97,7 @@ def _parameters_dataframe(rows: list[dict[str, str | float]]) -> pl.DataFrame:
 
 
 def _reason_from_solution(solution: Solution, var0: float) -> str:
+    """Prefer the solver diagnostic and identify the failed variance in the fallback message."""
     if isinstance(solution.stats, dict):
         reason = solution.stats.get("reason")
         if isinstance(reason, str) and reason.strip():
@@ -102,6 +106,7 @@ def _reason_from_solution(solution: Solution, var0: float) -> str:
 
 
 def _plot_path(input_path: str, prefix: str | None, method: str, label: str) -> Path:
+    """Build a component PNG path and prevent overwriting the source table."""
     target = Path(f"{input_path}_{method}_{label}.png" if prefix is None else f"{prefix}.{method}.{label}.png")
     if target.exists() and target.samefile(input_path):
         raise ValueError("Input and plot output must not refer to the same file.")
@@ -109,6 +114,8 @@ def _plot_path(input_path: str, prefix: str | None, method: str, label: str) -> 
 
 
 class _JointFit(NamedTuple):
+    """Selected joint fit with its ordered input grid, portable parameters and diagnostics."""
+
     parameters: pl.DataFrame
     fit: JointCurveFitResult
     maf: np.ndarray
@@ -118,11 +125,14 @@ class _JointFit(NamedTuple):
 
 
 def _fit_joint(df: pl.DataFrame, method: JointCurveMethod, fix_singletons: bool, log: logging.Logger) -> _JointFit:
+    """Validate a complete rectangular grid and fit all variance components together."""
     grid = df.sort(["maf", "var0"])
     maf = grid["maf"].unique(maintain_order=True).to_numpy()
     variances = grid["var0"].unique(maintain_order=True).to_numpy()
     if not grid.height or grid.height != len(maf) * len(variances) or grid.select("maf", "var0").is_duplicated().any():
         raise ValueError("joint curves require exactly one observation per MAF and variance pair")
+    # Sorting by threshold first makes every row of the reshaped matrix
+    # follow the same variance order as the parameter table.
     values = grid["value"].to_numpy().reshape(len(maf), len(variances))
     log.info("curve pipeline: fitting %s across %d components", method, len(variances))
     sol = fit_joint_curve_model(maf, values, method=method, fix_singletons=fix_singletons)
@@ -164,6 +174,7 @@ def _fit_joint(df: pl.DataFrame, method: JointCurveMethod, fix_singletons: bool,
 
 
 def _read_curve_input(input_path: str, bounded: bool, workflow_log: logging.Logger) -> pl.DataFrame:
+    """Load a finite curve table and enforce probability bounds for bounded methods."""
     workflow_log.info("curve pipeline: loading input data from '%s'", input_path)
     if not Path(input_path).exists():
         raise FileNotFoundError(f"input file does not exist: {input_path}")

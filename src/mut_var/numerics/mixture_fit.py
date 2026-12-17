@@ -1,4 +1,5 @@
-# pattern: Functional Core
+"""Prepare Gaussian likelihoods and translate mix-SQP outcomes into solver statuses."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -18,17 +19,22 @@ from mut_var.types import InferenceConfig, RESULTS, Solution
 
 
 class Params(NamedTuple):
+    """Mixture weights including the spike, with means and variances for signals only."""
+
     pi: np.ndarray
     mu_k: np.ndarray
     var_k: np.ndarray
 
 
 class FitState(NamedTuple):
+    """Baseline initialization and row-scaled likelihoods shared across MAF thresholds."""
+
     likelihood_matrix: np.ndarray
     initial_params: Params
 
 
 def _inference_config_error(config: InferenceConfig) -> str | None:
+    """Return a validation message for invalid solver controls, or None on success."""
     for name, minimum in (("num_clusters", 2), ("max_iter", 1)):
         value = getattr(config, name)
         if isinstance(value, bool) or not isinstance(value, Integral) or value < minimum:
@@ -137,6 +143,7 @@ def _augment_with_prior(L: np.ndarray, prior: np.ndarray) -> tuple[np.ndarray, n
 
 
 def _validate_array_inputs(beta_hat: Any, s2: Any) -> Solution:
+    """Validate aligned effect estimates and positive sampling variances."""
     if hasattr(beta_hat, "columns") or hasattr(s2, "columns"):
         return Solution(
             value=None,
@@ -179,6 +186,7 @@ def _validate_array_inputs(beta_hat: Any, s2: Any) -> Solution:
 
 
 def _build_baseline_params(beta_hat: np.ndarray, s2: np.ndarray, config: InferenceConfig) -> Params:
+    """Initialize zero-mean signals on a data-dependent log-spaced scale grid."""
     # Component grid spans from well below the noise floor to above the
     # largest plausible true variance, on a log scale. Using a method-of-moments
     # upper bound keeps the grid adaptive to the data without overshooting.
@@ -310,8 +318,8 @@ def fit_baseline(
     except ValueError as exc:
         return Solution(None, RESULTS.invalid_input, stats={"reason": str(exc)})
     except Exception as exc:
-        # mix-SQP can raise on genuinely non-finite iterates (e.g. divergent
-        # line search); surface as a recoverable-looking numerics failure.
+        # A solver exception has no usable iterate. Only a finite fit at the
+        # iteration limit can continue through the refit pipeline.
         return Solution(
             value=None,
             result=RESULTS.nonfinite_objective,

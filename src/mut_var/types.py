@@ -1,4 +1,5 @@
-# pattern: Functional Core
+"""Shared configuration and status contracts for inference and simulation."""
+
 from __future__ import annotations
 
 import enum
@@ -12,6 +13,8 @@ SeModel = Literal["constant", "af_n_scaled"]
 
 
 class InferenceConfig(NamedTuple):
+    """Mixture size including the spike, solver tolerances and refit controls."""
+
     num_clusters: int
     max_iter: int = 100
     atol: float = 1e-6
@@ -21,6 +24,8 @@ class InferenceConfig(NamedTuple):
 
 
 class SimulationConfig(NamedTuple):
+    """Seeded mixture, allele-frequency and standard-error settings for synthetic observations."""
+
     n_rows: int
     seed: int = 0
     weights: tuple[float, ...] = (0.95, 0.05)

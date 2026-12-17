@@ -1,6 +1,7 @@
+"""Parse mutvar commands and write workflow results to files or standard output."""
+
 from __future__ import annotations
 
-# pattern: Imperative Shell
 import argparse as ap
 import hashlib
 import json
@@ -41,6 +42,10 @@ def get_logger(name: str) -> logging.Logger:
     **Returns:**
 
     - Configured logger with stderr stream handler.
+
+    **Raises:**
+
+    - `ValueError` if a previously configured stream cannot be flushed because it is closed.
     """
     logger = logging.getLogger(name)
     logger.propagate = False
@@ -60,12 +65,14 @@ def get_logger(name: str) -> logging.Logger:
 
 
 def _output_prefix(value: str) -> str:
+    """Reject empty prefixes and directory-only paths before appending artifact suffixes."""
     if not value.strip() or not Path(value).name or Path(value).name == ".." or value.endswith("/"):
         raise ap.ArgumentTypeError("expected a file prefix, e.g. results/bmi")
     return value
 
 
 def _build_infer_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser], *, analyze: bool = False) -> None:
+    """Register shared inference options and the extra analysis controls when requested."""
     infer = subparsers.add_parser(
         "analyze" if analyze else "infer",
         formatter_class=FMT,
@@ -177,6 +184,7 @@ def _build_infer_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser],
 
 
 def _build_curve_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser]) -> None:
+    """Register fitting from a saved inference table."""
     curve = subparsers.add_parser(
         "curve",
         formatter_class=FMT,
@@ -198,6 +206,7 @@ def _build_curve_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser])
 
 
 def _curve_options(curve: ap.ArgumentParser, *, analyze: bool) -> None:
+    """Share model and scaling flags while restricting analysis to joint fits."""
     curve_group = curve.add_argument_group("Curve Options")
     curve_group.add_argument(
         "--method",
@@ -231,6 +240,7 @@ def _curve_options(curve: ap.ArgumentParser, *, analyze: bool) -> None:
 
 
 def _build_simulate_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser]) -> None:
+    """Register simulation controls and legacy output aliases."""
     simulate = subparsers.add_parser(
         "simulate",
         formatter_class=FMT,
@@ -336,7 +346,16 @@ def _build_simulate_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParse
 
 
 def build_parser() -> ap.ArgumentParser:
-    r"""Build the `mutvar` CLI parser with `analyze`, `infer`, `curve`, and `simulate` subcommands."""
+    r"""Build the command parser without reading the process arguments.
+
+    **Returns:**
+
+    A parser with a required subcommand and a handler for each workflow.
+
+    **Failure Modes:**
+
+    Argument errors are reported at parse time by `run_cli`.
+    """
     parser = ap.ArgumentParser(description="", formatter_class=FMT)
     subparsers = parser.add_subparsers(dest="command", required=True)
     _build_infer_subcommand(subparsers, analyze=True)
@@ -347,6 +366,7 @@ def build_parser() -> ap.ArgumentParser:
 
 
 def _output_target(output_stream: str | Path | TextIO) -> str:
+    """Describe a path or open stream in progress logs."""
     if isinstance(output_stream, (str, Path)):
         return "stdout" if str(output_stream) == "-" else str(output_stream)
     if output_stream is sys.stdout:
@@ -358,6 +378,7 @@ def _output_target(output_stream: str | Path | TextIO) -> str:
 
 
 def _validate_output_path(input_path: str | Path, output: str | Path | TextIO) -> None:
+    """Reject direct, symbolic and hard-link aliases of the input."""
     if not isinstance(output, (str, Path)) or str(output) == "-":
         return
     source, target = Path(input_path), Path(output)
@@ -366,6 +387,7 @@ def _validate_output_path(input_path: str | Path, output: str | Path | TextIO) -
 
 
 def _write_output(frame: pl.DataFrame, output: str | Path | TextIO) -> None:
+    """Write a TSV atomically to a path or directly to a caller-owned stream."""
     if not isinstance(output, (str, Path)):
         frame.write_csv(output, separator="\t")
         return
@@ -379,7 +401,9 @@ def _write_output(frame: pl.DataFrame, output: str | Path | TextIO) -> None:
 
 @contextmanager
 def _atomic_path(target: Path) -> Iterator[Path]:
+    """Yield a sibling temporary path and replace the target only on successful exit."""
     target.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the temporary file on the target filesystem for atomic replacement.
     with NamedTemporaryFile(dir=target.parent, suffix=target.suffix, delete=False) as stream:
         temporary = Path(stream.name)
     try:
@@ -390,6 +414,7 @@ def _atomic_path(target: Path) -> Iterator[Path]:
 
 
 def _check_targets(source: str, prefix: str, suffixes: list[str]) -> None:
+    """Check every requested file for input collisions and existing directories."""
     for suffix in suffixes:
         target = Path(f"{prefix}.{suffix}")
         _validate_output_path(source, target)
@@ -398,6 +423,7 @@ def _check_targets(source: str, prefix: str, suffixes: list[str]) -> None:
 
 
 def _write_metadata(args: ap.Namespace, metadata: dict) -> None:
+    """Record the package version and serializable command options with fit diagnostics."""
     options = {k: v for k, v in vars(args).items() if k != "func"}
     record = dict(metadata, schema_version=1, version=version("mut-var"), options=options)
     with _atomic_path(Path(f"{args.output}.metadata.json")) as tmp:
@@ -405,8 +431,11 @@ def _write_metadata(args: ap.Namespace, metadata: dict) -> None:
 
 
 def _inference_stats(path: str, log: logging.Logger) -> dict | None:
+    """Recover diagnostics only when the sidecar identifies the exact inference table."""
     if not path.endswith(".inference.tsv"):
         return None
+    # Prefixes can be reused. A matching filename alone cannot establish
+    # which inference run produced the table.
     sidecar = Path(path.removesuffix(".inference.tsv") + ".metadata.json")
     if not sidecar.is_file():
         return None
@@ -427,6 +456,7 @@ def _inference_stats(path: str, log: logging.Logger) -> dict | None:
 
 
 def _inference_options(args: ap.Namespace) -> dict[str, Any]:
+    """Translate shared CLI flags into inference pipeline arguments."""
     return dict(
         af_col=args.af_col,
         beta_col=args.beta_col,
@@ -448,6 +478,7 @@ def _inference_options(args: ap.Namespace) -> dict[str, Any]:
 
 
 def _analysis_targets(args: ap.Namespace, source: str) -> None:
+    """Validate all requested analysis outputs before starting a fit."""
     if args.output == "-":
         if args.command == "analyze":
             raise ValueError("analyze requires an output prefix")
@@ -465,6 +496,7 @@ def _analysis_targets(args: ap.Namespace, source: str) -> None:
 
 
 def _write_analysis(args: ap.Namespace, result: AnalysisArtifacts, log: logging.Logger) -> int:
+    """Write selected parameters to stdout or persist the requested tables and figures."""
     if args.output == "-":
         _write_output(result.curves, "-")
         return 0
@@ -484,12 +516,14 @@ def _write_analysis(args: ap.Namespace, result: AnalysisArtifacts, log: logging.
         _write_output(table, f"{prefix}.{name}.tsv")
     source = Path(f"{prefix}.inference.tsv" if args.command == "analyze" else args.data)
     _write_metadata(args, dict(result.metadata, inference_sha256=hashlib.sha256(source.read_bytes()).hexdigest()))
+    # Keep Matplotlib and its font cache out of table-only workflows.
     if not args.no_plots:
         from matplotlib import pyplot as plt
 
         from mut_var.plotting import plot_curves, plot_loco
 
         def save(fig, name):
+            """Close the figure even if rendering or replacing the PDF fails."""
             try:
                 with _atomic_path(Path(f"{prefix}.{name}.pdf")) as temporary:
                     fig.savefig(temporary, bbox_inches="tight")
@@ -515,8 +549,12 @@ def run_analysis_cli(args: ap.Namespace, log: logging.Logger) -> int:
 
     **Returns:**
 
-    Exit code 0 for success including partial LOCO failure, 2 for invalid input,
-    or 1 for runtime failure or complete LOCO failure. Writes prefixed artifacts.
+    Exit code 0 after writing the requested tables and optional figures.
+
+    **Failure Modes:**
+
+    Invalid input returns 2. Runtime failures and failure of every chromosome
+    deletion return 1. Partial deletion failures retain diagnostic rows and return 0.
     """
     try:
         _analysis_targets(args, args.sumstats)
@@ -540,6 +578,7 @@ def run_analysis_cli(args: ap.Namespace, log: logging.Logger) -> int:
 
 
 def _parse_comma_floats(raw: str, field: str) -> tuple[float, ...]:
+    """Parse simulation vectors without silently discarding empty fields."""
     text = raw.strip()
     if not text:
         raise ValueError(f"{field} must be a non-empty comma-delimited float list")
@@ -564,9 +603,12 @@ def run_infer_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
 
     **Returns:**
 
-    - Exit code (`0` success, `2` usage/input errors, `1` runtime failures).
-      File output is replaced only after successful inference and serialization;
-      an output path referring to the input file is rejected.
+    Exit code 0 on success. Each output table is replaced atomically.
+
+    **Failure Modes:**
+
+    Input errors, including output aliases of the input, return 2.
+    Runtime failures return 1.
     """
     try:
         output = "-" if args.output == "-" else f"{args.output}.inference.tsv"
@@ -607,9 +649,12 @@ def run_curve_cli_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
 
     **Returns:**
 
-    - Exit code (`0` success, `2` usage/input errors, `1` runtime failures).
-      File output is replaced only after successful fitting and serialization;
-      an output path referring to the input file is rejected.
+    Exit code 0 on success. Each output table is replaced atomically.
+
+    **Failure Modes:**
+
+    Input errors, including output aliases of the input, return 2.
+    Runtime failures return 1.
     """
     try:
         output = "-" if args.output == "-" else f"{args.output}.curves.tsv"
@@ -662,7 +707,11 @@ def run_simulate_cli_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
 
     **Returns:**
 
-    - Exit code (`0` success, `2` usage/input errors, `1` runtime failures).
+    Exit code 0 after writing truth, observation and metadata tables.
+
+    **Failure Modes:**
+
+    Invalid settings return 2. Runtime failures return 1.
     """
     try:
         log.info("simulate: validating args")
@@ -719,7 +768,11 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     **Returns:**
 
-    - Process exit code.
+    The selected command's exit code, or 0 when displaying help.
+
+    **Failure Modes:**
+
+    Usage and input errors return 2. Workflow failures return 1.
     """
     raw_args = sys.argv[1:] if argv is None else list(argv)
     log = get_logger(__name__)

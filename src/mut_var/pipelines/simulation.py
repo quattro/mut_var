@@ -1,3 +1,5 @@
+"""Convert seeded mixture draws into truth, observation and diagnostic tables."""
+
 from __future__ import annotations
 
 import logging
@@ -11,6 +13,7 @@ from mut_var.types import RESULTS, SimulationConfig, Solution
 
 
 def _pipeline_reason(solution: Solution) -> str:
+    """Prefer the simulation diagnostic over the generic solver status."""
     if isinstance(solution.stats, dict):
         reason = solution.stats.get("reason")
         if isinstance(reason, str) and reason.strip():
@@ -19,6 +22,7 @@ def _pipeline_reason(solution: Solution) -> str:
 
 
 def _truth_dataframe(arrays: SimulationArrays) -> pl.DataFrame:
+    """Keep latent effects and variance components aligned by simulated row ID."""
     return pl.DataFrame(
         {
             "row_id": np.asarray(arrays.row_id, dtype=np.int64),
@@ -39,6 +43,7 @@ def _truth_dataframe(arrays: SimulationArrays) -> pl.DataFrame:
 
 
 def _observed_dataframe(arrays: SimulationArrays) -> pl.DataFrame:
+    """Expose the summary-statistic columns expected by inference."""
     return pl.DataFrame(
         {
             "row_id": np.asarray(arrays.row_id, dtype=np.int64),
@@ -56,8 +61,8 @@ def _observed_dataframe(arrays: SimulationArrays) -> pl.DataFrame:
     )
 
 
-def _metadata_dataframe(arrays: SimulationArrays, config: SimulationConfig) -> pl.DataFrame:
-    truth_df = _truth_dataframe(arrays)
+def _metadata_dataframe(truth_df: pl.DataFrame, config: SimulationConfig) -> pl.DataFrame:
+    """Summarize realized and expected effect variances within allele-frequency deciles."""
     with_deciles = truth_df.with_columns(
         (
             ((pl.col("effect_allele_frequency").rank("ordinal") - 1) * 10.0 / pl.len())
@@ -139,7 +144,7 @@ def run_simulation_pipeline(
     arrays = solution.value
     truth_df = _truth_dataframe(arrays)
     observed_df = _observed_dataframe(arrays)
-    metadata_df = _metadata_dataframe(arrays, config)
+    metadata_df = _metadata_dataframe(truth_df, config)
     return SimulationArtifacts(
         truth=truth_df,
         observed=observed_df,

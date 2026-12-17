@@ -1,6 +1,7 @@
+"""Check a runtime comparison report against the configured release threshold."""
+
 from __future__ import annotations
 
-# pattern: Imperative Shell
 import argparse
 import json
 import math
@@ -17,6 +18,7 @@ REQUIRED_FAILURE_STATES = {
 
 
 def evaluate_release_gate_payload(payload: dict[str, object]) -> tuple[bool, list[str]]:
+    """Validate finite comparison metrics, the pass flag and required numerical statuses."""
     errors: list[str] = []
 
     comparison = payload.get("comparison")
@@ -52,6 +54,7 @@ def evaluate_release_gate_payload(payload: dict[str, object]) -> tuple[bool, lis
 
 
 def evaluate_release_gate(report_path: Path) -> tuple[bool, list[str], dict[str, object] | None]:
+    """Read a benchmark report and return the decision, errors and parsed payload."""
     if not report_path.exists():
         return False, [f"Benchmark report artifact not found: {report_path}"], None
 
@@ -68,6 +71,7 @@ def evaluate_release_gate(report_path: Path) -> tuple[bool, list[str], dict[str,
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Print the release decision and return a nonzero exit code for failed checks."""
     parser = argparse.ArgumentParser(description="")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args(argv)

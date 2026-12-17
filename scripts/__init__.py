@@ -1,1 +1,1 @@
-# Release and maintenance scripts
+"""Release checks and plotting utilities."""

@@ -398,13 +398,28 @@ if solution.ok:
     predictions = evaluate_joint_curve_fit(solution.value, [0.0, 0.001])
 ```
 
-## Performance Profiling Status
+## Optional inference benchmark
 
-Performance profiling is currently out of scope for supported workflows in this repository.
+Run from an editable checkout. Save the first report on the reference revision.
+Repeat on the candidate revision using the same machine, thread settings and
+environment.
 
-- CI and release-readiness gates do not require benchmark execution.
-- The canonical quality gates are linting, type checking, and tests.
-- Historical benchmark review documents are retained for recordkeeping only.
+```console
+uv run --frozen python -m benchmarks.infer_runtime --config benchmarks/config/runtime_baseline.json --output benchmarks/results/reference.json
+uv run --frozen python -m benchmarks.infer_runtime --config benchmarks/config/runtime_baseline.json --baseline benchmarks/results/reference.json --output benchmarks/results/candidate.json
+```
+
+The default workload contains 50,000 seeded synthetic variants. The timer includes
+TSV reading, validation, baseline fitting, eight MAF refits and result table
+construction. Data generation and report writing are excluded. The report
+separates the first run from five steady-state measurements and their mean.
+
+A standalone run records timings only. With `--baseline`, the input checksum,
+MAF grid and solver settings must match. The comparison uses the percentage
+reduction in mean elapsed time. A result below the configured target (20% by
+default) writes a report and exits with code 1. Only comparison reports can be
+evaluated with `scripts/check_release_gate.py --report`. The benchmark remains
+optional for CI and releases.
 
 ## CI Gates
 
