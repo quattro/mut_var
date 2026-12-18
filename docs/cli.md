@@ -2,7 +2,7 @@
 
 ## Commands
 
-- `mutvar analyze <sumstats.tsv> --mutation-rate U [options]`
+- `mutvar analyze <sumstats.tsv> --mutation-rate RATE [--target-size SITES] [options]`
 - `mutvar infer <sumstats.tsv> [options]`
 - `mutvar curve <mutvar-output.tsv> [options]`
 - `mutvar simulate [options]`
@@ -39,8 +39,7 @@ to `varying_spectrum`. Each requested model contributes one selected fit.
   below the dotted boundary show extrapolation. The moment uses the limit at zero.
 - `.summary.tsv` reports the per-mutation mean squared effect
   $E=\sum_k p_k\sigma_k^2$ using the zero-frequency proportions, and
-  $V_M=2UE$. Supply a positive haploid rate per generation for the retained
-  target with `--mutation-rate` (required by `analyze`). Add
+  $V_M=2UE$. Supply `--mutation-rate` as described below (required by `analyze`). Add
   `--phenotypic-variance` for $h_M^2=V_M/V_P$. Missing scales leave the
   corresponding estimates blank. `.components.tsv` breaks down contributions.
 - Inspect `inference_converged`, curve `converged`, `at_bound` and
@@ -48,6 +47,28 @@ to `varying_spectrum`. Each requested model contributes one selected fit.
   records settings and fit diagnostics. Standalone `curve` imports inference
   diagnostics from a matching, checksum-verified metadata file when available.
   Otherwise inference convergence is unknown.
+
+### Mutation-rate units
+
+Both `analyze` and joint `curve` accept either of these equivalent inputs.
+
+| CLI options | Haploid mutation rate per generation |
+| --- | --- |
+| `--mutation-rate 1.2e-8 --target-size 30000000` | $U = \mu L = 0.36$ |
+| `--mutation-rate 0.36` | $U = 0.36$ directly |
+
+Use a finite positive rate. With `--target-size`, supply a positive integer
+count of sites covered by the analysis, including invariant sites. Choose a
+target consistent with the variant classes being modeled. The CLI does
+not infer its size from the number of observed variants. Without a target
+size, passing a per-site rate gives a per-site estimate.
+
+The summary and top-level metadata field `mutation_rate` always report $U$.
+When a target size is supplied, the summary also reports `per_site_mutation_rate`
+and `target_size`. The metadata `options` object preserves the CLI inputs.
+The same $U$ applies to every LOCO deletion. Scaling changes $V_M$, $h_M^2$
+and their SEs proportionally, leaving fitted curves and relative changes
+unchanged.
 
 ### Chromosomes and influence
 

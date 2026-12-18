@@ -25,7 +25,7 @@ from mut_var.pipelines import (
     run_inference_pipeline,
     run_simulation_pipeline,
 )
-from mut_var.pipelines.analysis import _fit_models
+from mut_var.pipelines.analysis import _fit_models, _validate_scales
 from mut_var.pipelines.curve import _read_curve_input
 from mut_var.types import InferenceConfig, SimulationConfig
 
@@ -238,7 +238,14 @@ def _curve_options(curve: ap.ArgumentParser, *, analyze: bool) -> None:
         "--mutation-rate",
         type=float,
         required=analyze,
-        help="Haploid mutation rate per generation for the analyzed target.",
+        metavar="RATE",
+        help="Per-site rate per generation with --target-size. Otherwise supply the total haploid rate U.",
+    )
+    curve_group.add_argument(
+        "--target-size",
+        type=int,
+        metavar="SITES",
+        help="Number of target sites. Multiplies --mutation-rate to obtain the haploid rate U.",
     )
     curve_group.add_argument(
         "--phenotypic-variance", type=float, help="Phenotypic variance on the effect scale. Requires --mutation-rate."
@@ -483,6 +490,24 @@ def _inference_options(args: ap.Namespace) -> dict[str, Any]:
     )
 
 
+def _haploid_rate(args: ap.Namespace, log: logging.Logger) -> float | None:
+    """Resolve CLI units once, leaving the raw inputs intact for metadata."""
+    rate = args.mutation_rate
+    sites = args.target_size
+    if sites is not None:
+        if rate is None:
+            raise ValueError("--target-size requires --mutation-rate")
+        if not 0 < sites <= sys.maxsize:
+            raise ValueError("--target-size must be a positive integer within the supported site count range")
+        rate *= sites
+    _validate_scales(rate, args.phenotypic_variance)
+    if sites is not None:
+        log.info("Haploid mutation rate U = %g (%g per site × %d sites)", rate, args.mutation_rate, sites)
+    elif rate is not None:
+        log.info("Using --mutation-rate directly as haploid U = %g (no --target-size supplied)", rate)
+    return rate
+
+
 def _analysis_targets(args: ap.Namespace, source: str) -> None:
     """Validate all requested analysis outputs before starting a fit."""
     if args.output == "-":
@@ -508,10 +533,17 @@ def _write_analysis(args: ap.Namespace, result: AnalysisArtifacts, log: logging.
         return 0
     log.info("%s: writing output with prefix '%s'", args.command, args.output)
     prefix = args.output
+    summary = result.summary
+    if args.target_size is not None:
+        # The existing mutation_rate column always holds the U used in the moments.
+        summary = summary.with_columns(
+            per_site_mutation_rate=pl.lit(args.mutation_rate, dtype=pl.Float64),
+            target_size=pl.lit(args.target_size, dtype=pl.Int64),
+        )
     tables = {
         "curves": result.curves,
         "predictions": result.predictions,
-        "summary": result.summary,
+        "summary": summary,
         "components": result.components,
     }
     if args.command == "analyze":
@@ -552,7 +584,7 @@ def run_analysis_cli(args: ap.Namespace, log: logging.Logger) -> int:
 
     **Arguments:**
 
-    - `args`: Parsed analyze options including a required haploid mutation rate.
+    - `args`: Parsed analyze options including a mutation rate and optional target size in sites.
     - `log`: Diagnostic logger.
 
     **Returns:**
@@ -566,12 +598,15 @@ def run_analysis_cli(args: ap.Namespace, log: logging.Logger) -> int:
     """
     try:
         _analysis_targets(args, args.sumstats)
+        rate = _haploid_rate(args, log)
+        if rate is None:
+            raise ValueError("analyze requires --mutation-rate")
         result = run_analysis_pipeline(
             args.sumstats,
             **_inference_options(args),
             log=log,
             methods=args.method,
-            mutation_rate=args.mutation_rate,
+            mutation_rate=rate,
             phenotypic_variance=args.phenotypic_variance,
             fix_singletons=args.fix_singletons,
             loco=args.loco,
@@ -653,7 +688,8 @@ def run_curve_cli_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
 
     **Arguments:**
 
-    - `args`: Parsed arguments. Output defaults to `mutvar.curves.tsv` in the working directory.
+    - `args`: Parsed curve options. Joint models accept a mutation rate and optional target size in sites.
+      Output defaults to `mutvar.curves.tsv` in the working directory.
     - `log`: Logger used for diagnostics.
 
     **Returns:**
@@ -668,6 +704,7 @@ def run_curve_cli_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
     try:
         output = "-" if args.output == "-" else f"{args.output}.curves.tsv"
         _validate_output_path(args.data, output)
+        rate = _haploid_rate(args, log)
         log.info("curve: starting curve pipeline")
         if all(method in get_args(JointCurveMethod) for method in args.method):
             _analysis_targets(args, args.data)
@@ -676,13 +713,13 @@ def run_curve_cli_pipeline(args: ap.Namespace, log: logging.Logger) -> int:
                 frame,
                 args.method,
                 args.fix_singletons,
-                args.mutation_rate,
+                rate,
                 args.phenotypic_variance,
                 log,
                 _inference_stats(args.data, log),
             )
             return _write_analysis(args, result, log)
-        if len(args.method) != 1 or args.mutation_rate is not None or args.phenotypic_variance is not None:
+        if len(args.method) != 1 or rate is not None:
             raise ValueError("choose one empirical method without mutation scaling or use population models")
         fit_df = run_curve_pipeline(
             args.data,

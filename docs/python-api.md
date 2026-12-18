@@ -13,6 +13,8 @@ Use `loco_approx=True` in place of `loco=True` for experimental quadratic deleti
 Both return deletion estimates in `result.loco`, curves in `result.loco_predictions`
 and jackknife SEs in the summary, component and prediction tables.
 
+The Python API takes the target-wide haploid rate $U$ directly. For a per-site
+rate, pass `mutation_rate=1.2e-8 * 30_000_000` with appropriate values for your target.
 The example rate is illustrative. This pipeline returns tables in memory.
 The single-method `run_curve_pipeline` retains its Python default of `sigmoid`.
 Pass `method="varying_spectrum"` to match the CLI.

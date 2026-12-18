@@ -348,3 +348,66 @@ def test_partial_model_failure_preserves_other_model_bands(observations, monkeyp
         assert any(isinstance(c, ErrorbarContainer) for c in fig.axes[0].containers)
     finally:
         plt.close(fig)
+
+
+def test_cli_target_size_scales_moments_and_loco(observations, tmp_path, monkeypatch):
+    """The per-site and direct haploid forms must give the same deletion estimates."""
+    monkeypatch.chdir(tmp_path)
+    _, err = patch_streams(monkeypatch)
+    common = [
+        "analyze",
+        observations,
+        "--chr-col",
+        "chrom",
+        "-k",
+        "5",
+        "--num-breaks",
+        "5",
+        "--phenotypic-variance",
+        "2",
+        "--loco-approx",
+        "--no-plots",
+    ]
+    site = ["--mutation-rate", "1.2e-8", "--target-size", "30000000"]
+    assert cli.run_cli([*common, *site, "-o", "site"]) == 0, err.getvalue()
+    assert cli.run_cli([*common, "--mutation-rate", ".36", "-o", "direct"]) == 0, err.getvalue()
+    summary = pl.read_csv("site.summary.tsv", separator="\t")
+    row = summary.row(0, named=True)
+    assert row["target_size"] == 30_000_000
+    assert row["per_site_mutation_rate"] == pytest.approx(1.2e-8)
+    assert row["mutation_rate"] == pytest.approx(0.36)
+    assert row["mutational_variance"] == pytest.approx(0.72 * row["mean_squared_effect"])
+    assert row["mutational_variance_se"] > 0
+    direct = pl.read_csv("direct.summary.tsv", separator="\t")
+    for field in (
+        "mutational_variance",
+        "mutational_heritability",
+        "mutational_variance_se",
+        "mutational_heritability_se",
+    ):
+        assert row[field] == pytest.approx(direct[field].item())
+    metadata = json.loads((tmp_path / "site.metadata.json").read_text())
+    assert metadata["mutation_rate"] == pytest.approx(0.36)
+    assert metadata["options"]["mutation_rate"] == pytest.approx(1.2e-8)
+    assert metadata["options"]["target_size"] == 30_000_000
+    assert cli.run_cli(["curve", "site.inference.tsv", *site, "--no-plots", "-o", "reuse"]) == 0, err.getvalue()
+    reuse = pl.read_csv("reuse.summary.tsv", separator="\t")
+    assert reuse["mutational_variance"].item() == pytest.approx(row["mutational_variance"])
+    assert reuse["target_size"].item() == 30_000_000
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--target-size", "30"],
+        ["--mutation-rate", ".1", "--target-size", "0"],
+        ["--mutation-rate", ".1", "--target-size", "-1"],
+        ["--mutation-rate", ".1", "--target-size", "1.5"],
+        ["--mutation-rate", "1e308", "--target-size", "30"],
+        ["--method", "sigmoid", "--mutation-rate", ".1", "--target-size", "30"],
+    ],
+)
+def test_curve_rejects_invalid_rate_scaling_before_reading(flags, monkeypatch):
+    _, err = patch_streams(monkeypatch)
+    assert cli.run_cli(["curve", "missing.tsv", *flags]) == 2
+    assert "missing.tsv" not in err.getvalue()
