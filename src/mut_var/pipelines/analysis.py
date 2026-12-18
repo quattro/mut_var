@@ -17,7 +17,7 @@ from mut_var.numerics.mixture_fit import _inference_config_error
 from mut_var.pipelines.artifacts import AnalysisArtifacts, InferenceArrays, SummaryArtifacts
 from mut_var.pipelines.curve import _fit_joint, _JointFit
 from mut_var.pipelines.inference import _infer_arrays
-from mut_var.pipelines.loco import _run_loco
+from mut_var.pipelines.loco import _quadratic_inference, _run_loco
 from mut_var.types import InferenceConfig
 
 
@@ -153,7 +153,7 @@ def _predictions(joint: _JointFit) -> pl.DataFrame:
     t = joint.maf
     # Include all measured thresholds without rounding and the exact zero limit.
     positive = t[t > 0]
-    space = np.unique(np.r_[0.0, t, np.geomspace(positive.min(), positive.max(), 200)])
+    space = np.unique(np.r_[0.0, t, np.geomspace(min(1e-8, positive.min()), positive.max(), 300)])
     pred = evaluate_joint_curve_fit(joint.fit, space)
     obs = np.full_like(pred, np.nan)
     # Leave interpolated points null so plots show only measured thresholds as observations.
@@ -242,6 +242,7 @@ def run_analysis_pipeline(
     chr_col: str | None = None,
     chr_from_var_id: str | None = None,
     loco: bool = False,
+    loco_approx: bool = False,
     lowest: float | None = None,
     highest: float = 0.01,
     num_breaks: int = 10,
@@ -258,12 +259,14 @@ def run_analysis_pipeline(
     - `chr_col`, `chr_from_var_id`: Direct chromosome or colon-delimited ID column. Either filters to autosomes.
     - `loco`: Refit weights and curves per chromosome deletion on the full fit’s retained variance grid.
       Requires chromosome information.
+    - `loco_approx`: Use one quadratic update per deletion and threshold instead of exact LOCO.
     - `lowest`, `highest`, `num_breaks`, `config`: Inference grid and optimization settings.
     - `log`: Optional workflow logger.
 
     **Returns:**
 
-    Selected fits, inference, predictions, summaries, metadata and optional LOCO rows.
+    Selected fits, inference, predictions, summaries and metadata. Either LOCO mode adds
+    deletion rows, per-deletion predictions and count-weighted jackknife standard errors.
     Failed deletions retain a reason and null estimates. No file or plot output.
 
     **Raises:**
@@ -276,38 +279,50 @@ def run_analysis_pipeline(
         raise ValueError("analyze requires a mutation rate")
     _validate_scales(mutation_rate, phenotypic_variance)
     _validate_methods(methods, fix_singletons)
-    if not isinstance(loco, bool) or (loco and not (chr_col or chr_from_var_id)):
-        raise ValueError("--loco requires --chr-col or --chr-from-var-id")
+    if not isinstance(loco, bool) or not isinstance(loco_approx, bool) or (loco and loco_approx):
+        raise ValueError("choose at most one of --loco and --loco-approx")
+    use_loco = loco or loco_approx
+    if use_loco and not (chr_col or chr_from_var_id):
+        option = "--loco-approx" if loco_approx else "--loco"
+        raise ValueError(f"{option} requires --chr-col or --chr-from-var-id")
     cfg = config if config is not None else InferenceConfig(num_clusters=30)
     error = _inference_config_error(cfg)
     if error:
         raise ValueError(error)
     arrays, chrom, total = _load_observations(path, af_col, beta_col, se_col, chr_col, chr_from_var_id, logger)
-    if loco and (chrom is None or chrom.min() == chrom.max()):
+    if use_loco and (chrom is None or chrom.min() == chrom.max()):
         raise ValueError("LOCO needs at least two retained chromosomes")
 
     frame, stats, state = _infer_arrays(arrays, cfg, lowest, highest, num_breaks, logger)
-    if not loco:
+    if not use_loco:
+        # Release the full likelihood matrix before fitting curves.
         del state
     stats.update(n_input=total, n_retained=len(arrays.af), n_excluded=total - len(arrays.af), config=cfg._asdict())
     result = _fit_models(frame, methods, fix_singletons, mutation_rate, phenotypic_variance, logger, stats)
-    if loco and chrom is not None:
-        result.metadata["loco_variance_grid"] = "full_data_retained"
+    if not use_loco or chrom is None:
+        return result
 
-        def infer(mask: np.ndarray):
-            """Reuse the same retained columns, omitting only the held-out rows."""
+    if loco_approx:
+        logger.info("LOCO: computing quadratic deletion paths")
+        infer, diagnostics = _quadratic_inference(state, arrays.af, chrom, frame, stats, cfg.constrain_spike)
+        result.metadata["loco_diagnostics"] = diagnostics
+    else:
+
+        def infer(c: int) -> tuple[pl.DataFrame, bool]:
+            """Refit baseline and threshold weights on the retained likelihood columns."""
+            mask = chrom != c
             subset = InferenceArrays(*(col[mask] for col in arrays))
             fixed = state._replace(likelihood_matrix=state.likelihood_matrix[mask])
             table, diagnostics, _ = _infer_arrays(subset, cfg, lowest, highest, num_breaks, logger, fixed)
-            return table, diagnostics
+            return table, diagnostics["converged"]
 
-        def estimate(df: pl.DataFrame, method: JointCurveMethod, converged: bool):
-            """Return one model summary for the current chromosome deletion."""
-            # A component absent at every threshold contributes zero to the moment.
-            # Its selection parameter is unidentified, so omit it only for curve fitting.
-            active = df.filter(pl.col("value").max().over("var0") > 0)
-            fit = _fit_joint(active, method, fix_singletons, logger)
-            return _summarize_fit(fit, mutation_rate, phenotypic_variance, converged).summary.row(0, named=True)
+    def estimate(df: pl.DataFrame, method: JointCurveMethod, converged: bool) -> tuple[dict, _JointFit]:
+        """Fit the supported components and summarize one chromosome deletion."""
+        # Selection is unidentified for components absent at every threshold.
+        # Their zero contributions are restored on the common prediction grid.
+        active = df.filter(pl.col("value").max().over("var0") > 0)
+        fit = _fit_joint(active, method, fix_singletons, logger)
+        summary = _summarize_fit(fit, mutation_rate, phenotypic_variance, converged)
+        return summary.summary.row(0, named=True), fit
 
-        result = result._replace(loco=_run_loco(chrom, result.summary, infer, estimate, logger))
-    return result
+    return _run_loco(chrom, result, infer, estimate, logger, loco_approx)

@@ -173,10 +173,16 @@ def _build_infer_subcommand(subparsers: ap._SubParsersAction[ap.ArgumentParser],
     )
     if analyze:
         _curve_options(infer, analyze=True)
-        infer.add_argument(
+        loco = infer.add_mutually_exclusive_group()
+        loco.add_argument(
             "--loco",
             action="store_true",
             help="Omit each chromosome and refit weights and curves on the full fit's retained variance grid.",
+        )
+        loco.add_argument(
+            "--loco-approx",
+            action="store_true",
+            help="Estimate chromosome deletions with one quadratic step per fit on the full-data grids.",
         )
         infer.set_defaults(func=run_analysis_cli)
     else:
@@ -488,8 +494,8 @@ def _analysis_targets(args: ap.Namespace, source: str) -> None:
         names.append("inference.tsv")
     if not args.no_plots:
         names.append("curves.pdf")
-    if getattr(args, "loco", False):
-        names.append("loco.tsv")
+    if getattr(args, "loco", False) or getattr(args, "loco_approx", False):
+        names.extend(["loco.tsv", "loco.predictions.tsv"])
         if not args.no_plots:
             names.append("loco.pdf")
     _check_targets(source, args.output, names)
@@ -512,6 +518,8 @@ def _write_analysis(args: ap.Namespace, result: AnalysisArtifacts, log: logging.
         tables["inference"] = result.inference
     if result.loco is not None:
         tables["loco"] = result.loco
+    if result.loco_predictions is not None:
+        tables["loco.predictions"] = result.loco_predictions
     for name, table in tables.items():
         _write_output(table, f"{prefix}.{name}.tsv")
     source = Path(f"{prefix}.inference.tsv" if args.command == "analyze" else args.data)
@@ -567,6 +575,7 @@ def run_analysis_cli(args: ap.Namespace, log: logging.Logger) -> int:
             phenotypic_variance=args.phenotypic_variance,
             fix_singletons=args.fix_singletons,
             loco=args.loco,
+            loco_approx=args.loco_approx,
         )
         return _write_analysis(args, result, log)
     except (ValueError, FileNotFoundError) as exc:

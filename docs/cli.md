@@ -18,7 +18,7 @@ ends in `.tsv`. Reusing a prefix replaces existing files with matching names.
 | --- | --- |
 | `infer` | `mutvar.inference.tsv`, `mutvar.metadata.json` |
 | `curve` | `mutvar.curves.tsv`, `mutvar.summary.tsv`, `mutvar.components.tsv`, `mutvar.predictions.tsv`, `mutvar.metadata.json`, `mutvar.curves.pdf` |
-| `analyze` | All inference and joint curve files, plus `mutvar.loco.tsv` and `mutvar.loco.pdf` with `--loco` |
+| `analyze` | All inference and joint curve files, plus `mutvar.loco.tsv`, `mutvar.loco.predictions.tsv` and `mutvar.loco.pdf` with either LOCO option |
 | `simulate` | `mutvar.truth.tsv`, `mutvar.observed.tsv`, `mutvar.meta.tsv` |
 
 For `infer` and joint `curve`, `-o -` streams just the primary TSV.
@@ -34,7 +34,9 @@ to `varying_spectrum`. Each requested model contributes one selected fit.
 
 - `.curves.tsv` stores selected parameters. `.predictions.tsv` includes observed
   proportions at measured thresholds, fitted values on a dense grid and the
-  exact zero-frequency limit. Use this table for custom figures.
+  exact zero-frequency limit. The log-frequency plot extends down to
+  $10^{-8}$ or the lowest positive observation if smaller. Dashed extensions
+  below the dotted boundary show extrapolation. The moment uses the limit at zero.
 - `.summary.tsv` reports the per-mutation mean squared effect
   $E=\sum_k p_k\sigma_k^2$ using the zero-frequency proportions, and
   $V_M=2UE$. Supply a positive haploid rate per generation for the retained
@@ -68,7 +70,49 @@ The influence estimates are conditional on the full-data variance grid
 and component selection. In `.loco.tsv`,
 `delta` is deletion $V_M$ minus full-data $V_M$. `relative_delta` divides
 this difference by full-data $V_M$ when nonzero. These measure influence.
-No confidence intervals or standard errors are calculated.
+### Quadratic LOCO and uncertainty
+
+Use `--loco-approx` instead of `--loco` for an experimental approximation.
+The chromosome requirements are the same. The full-data MAF grid stays
+fixed even if a deletion removes the lowest frequency. At the baseline
+and each threshold, the solver sums retained chromosome information
+matrices, keeps the spike prior and takes one constrained quadratic step
+from the full fit. Each deletion uses its own previous weights for the
+next threshold's enrichment constraints. Each curve is then fitted anew.
+
+Successful approximate rows have `status=approximate` and blank
+`converged` because the original deletion likelihood was never optimized to
+convergence. The metadata reports maximum constraint violations and
+quadratic stationarity residuals across thresholds. Small residuals only
+measure the quality of the quadratic solve. Use exact LOCO to check
+influential deletions, especially when a rare component dominates the moment.
+
+Both options save deletion predictions on the full grid in
+`.loco.predictions.tsv`. The file includes chromosome, method, variance,
+threshold, observed proportion when available, prediction and extrapolation
+flag. The full fit remains the point estimate. SEs use the
+[unequal-group jackknife](https://reich.hms.harvard.edu/sites/reich.hms.harvard.edu/files/inline-files/wjack.pdf)
+with global weights proportional to the number of excluded variants.
+For $C$ chromosomes let $h_c=N/n_c$ and
+$p_c=h_c\hat\theta-(h_c-1)\hat\theta_{-c}$. The variance estimate is
+
+$$
+\frac1C\sum_c\frac{(p_c-\sum_j p_j/h_j)^2}{h_c-1}.
+$$
+
+- `.summary.tsv` adds `mutational_variance_se` and, when $V_P$ is supplied,
+  `mutational_heritability_se` equal to the first SE divided by $V_P$.
+- `.components.tsv` adds `mutation_proportion_se` at frequency zero.
+- `.predictions.tsv` adds `observed_se`, `predicted_se`, `lower_95` and
+  `upper_95`. Bars show one SE. Shading shows pointwise normal intervals
+  (±1.96 SE clipped to [0, 1]) conditional on the model and selected grid.
+  Observed SEs are blank where thresholds differ across deletions.
+
+A missing deletion estimate withholds all SEs for that method
+(`jackknife_status=incomplete`). Finite flagged fits remain in the calculation
+with `jackknife_status=provisional`. A complete set of unflagged estimates
+is marked `complete`. This status does not assess approximation error or
+model misspecification.
 
 !!! warning
     Failed deletions retain a row with a reason and blank estimates.

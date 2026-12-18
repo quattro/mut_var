@@ -76,12 +76,47 @@ def _axes_style(ax):
     ax.ticklabel_format(axis="y", style="sci", scilimits=(-3, 3), useOffset=False)
 
 
+def _plot_observations(ax, panel: pl.DataFrame) -> None:
+    """Draw the shared threshold estimates once, using any complete model's SEs."""
+    # An incomplete first model can lack SEs even when another model succeeded.
+    obs = panel.drop_nulls("observed")
+    if "observed_se" in obs.columns:
+        obs = obs.sort("maf", "observed_se", nulls_last=True)
+    obs = obs.unique("maf", keep="first", maintain_order=True)
+    with_se = obs.drop_nulls("observed_se") if "observed_se" in obs.columns else None
+    label = "Observed"
+    if with_se is not None and with_se.height:
+        label = "Observed ± SE"
+        ax.errorbar(
+            with_se["maf"],
+            with_se["observed"],
+            yerr=with_se["observed_se"],
+            fmt="none",
+            ecolor="#596775",
+            elinewidth=0.7,
+            capsize=0,
+        )
+    if panel["extrapolated"].any() and obs.height:
+        ax.axvline(obs["maf"].min(), color="#8392a2", lw=0.8, ls=":")
+    ax.scatter(
+        obs["maf"],
+        obs["observed"],
+        s=11,
+        zorder=5,
+        color="#152738",
+        edgecolors="white",
+        linewidths=0.3,
+        label=label,
+    )
+
+
 def plot_curves(predictions: pl.DataFrame, *, figsize: tuple[float, float] | None = None) -> Figure:
     r"""Plot joint predictions and measured proportions in one panel per variance.
 
     **Arguments:**
 
     - `predictions`: Long predictions table. Zero MAF is omitted from logarithmic axes.
+      Optional LOCO columns provide one-SE bars and pointwise 95% bands.
     - `figsize`: Optional figure size in inches.
 
     **Returns:**
@@ -106,21 +141,33 @@ def plot_curves(predictions: pl.DataFrame, *, figsize: tuple[float, float] | Non
         _axes_style(ax)
         ax.set_xscale("log")
         ax.set_title(r"$\sigma^2$ = " + f"{panel['var0'][0]:.4g}", fontsize=10, pad=8)
+        _plot_observations(ax, panel)
+        band_label = "95% pointwise CI"
         for j, group in enumerate(panel.partition_by("method", maintain_order=True)):
             label, color, style = _STYLES[group["method"][0]]
-            if not j:
-                obs = group.drop_nulls("observed")
-                ax.scatter(
-                    obs["maf"],
-                    obs["observed"],
-                    s=11,
-                    zorder=5,
-                    color="#152738",
-                    edgecolors="white",
-                    linewidths=0.3,
-                    label="Observed",
+            if "lower_95" in group.columns and group["lower_95"].is_not_null().any():
+                ax.fill_between(
+                    group["maf"].to_numpy(),
+                    group["lower_95"].to_numpy(),
+                    group["upper_95"].to_numpy(),
+                    color=color,
+                    alpha=0.18,
+                    lw=0,
+                    label=band_label,
                 )
-            ax.plot(group["maf"], group["predicted"], ls=style, color=color, lw=1.35, label=label)
+                band_label = None
+            measured = group.filter(~pl.col("extrapolated"))
+            ax.plot(measured["maf"], measured["predicted"], ls=style, color=color, lw=1.35, label=label)
+            if group["extrapolated"].any():
+                extension = group.filter(pl.col("maf") <= measured["maf"].min())
+                ax.plot(
+                    extension["maf"],
+                    extension["predicted"],
+                    ls="--",
+                    color=color,
+                    lw=1.35,
+                    label="Extrapolated" if not j else None,
+                )
         ax.xaxis.set_major_locator(mticker.LogLocator(numticks=5))
     for ax in axes.flat[len(panels) :]:
         ax.remove()
@@ -166,7 +213,7 @@ def plot_loco(loco: pl.DataFrame, *, figsize: tuple[float, float] | None = None)
                 continue
             delta = row["delta"]
             ax.vlines(i, 0, delta, color=color, lw=1.0)
-            flagged = not row["converged"] or row["unstable_extrapolation"] or row["at_bound"]
+            flagged = row["converged"] is False or row["unstable_extrapolation"] or row["at_bound"]
             ax.scatter(i, delta, s=24, edgecolors=color, facecolors="white" if flagged else color, zorder=3)
     fig.supxlabel("Excluded chromosome", fontsize=10)
     fig.supylabel(r"$\Delta V_M$", fontsize=10)

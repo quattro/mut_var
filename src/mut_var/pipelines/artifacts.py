@@ -41,6 +41,7 @@ class AnalysisArtifacts(NamedTuple):
     components: pl.DataFrame
     metadata: dict[str, object]
     loco: pl.DataFrame | None = None
+    loco_predictions: pl.DataFrame | None = None
 
 
 __all__ = ["InferenceArrays", "SimulationArtifacts", "AnalysisArtifacts", "SummaryArtifacts"]

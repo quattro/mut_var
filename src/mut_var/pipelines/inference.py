@@ -26,6 +26,9 @@ if TYPE_CHECKING:
     from mut_var.numerics.mixture_fit import FitState, Params
 
 
+_SPIKE_PRIOR_COUNT = 9.0
+
+
 def _filter_components(params: Params, threshold: float) -> tuple[Params, np.ndarray]:
     """Retain the spike and sufficiently weighted signals, returning the original column mask."""
     # The spike occupies column zero of pi but has no entry in mu_k or var_k.
@@ -315,7 +318,7 @@ def _infer_arrays(
 
     workflow_log.info("inference pipeline: fitting baseline model with config %s", inference_config)
     baseline_prior = np.ones(len(fit_state.initial_params.pi), dtype=float)
-    baseline_prior[0] = 10.0
+    baseline_prior[0] = 1.0 + _SPIKE_PRIOR_COUNT
     baseline = mixture_fit_module.fit_baseline(
         state=fit_state,
         config=inference_config,

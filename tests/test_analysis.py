@@ -68,6 +68,8 @@ def test_moments_from_selected_fit():
     "options",
     [
         dict(loco=True),
+        dict(loco_approx=True),
+        dict(loco=True, loco_approx=True, chr_col="chrom"),
         dict(chr_col="chrom", chr_from_var_id="id"),
         dict(methods=["sigmoid"]),
         dict(mutation_rate=np.inf),
@@ -93,7 +95,7 @@ def test_autosomes_and_deletion_estimates(observations, caplog):
     assert result.loco["failure_reason"].null_count() == 3
     full = run_analysis_pipeline(observations, **options)
     assert result.inference.equals(full.inference)
-    assert result.summary.equals(full.summary)
+    assert result.summary.select(full.summary.columns).equals(full.summary)
     vm = result.loco["mutational_variance"].to_numpy()
     assert np.ptp(vm) > 0
     np.testing.assert_allclose(result.loco["delta"], vm - full.summary["mutational_variance"].item())
@@ -174,7 +176,7 @@ def test_cli_analysis_and_reuse(observations, monkeypatch, tmp_path):
         assert table["method"].unique(maintain_order=True).to_list() == ["varying_spectrum", "growth_smooth"]
         if name in ("curves", "predictions"):
             assert table.filter(pl.col("method") == "varying_spectrum").equals(
-                pl.read_csv(f"mutvar.{name}.tsv", separator="\t")
+                pl.read_csv(f"mutvar.{name}.tsv", separator="\t").select(table.columns)
             )
         if name == "summary":
             assert table["mutational_variance"].null_count() == 2
@@ -220,7 +222,9 @@ def test_loco_failures_preserve_full_fit(observations, tmp_path, monkeypatch, al
     )
     assert code == int(all_failed), err.getvalue()
     assert "LOCO" in err.getvalue() and "empty subset" in err.getvalue()
-    assert (tmp_path / "mutvar.summary.tsv").exists()
+    summary = pl.read_csv("mutvar.summary.tsv", separator="\t")
+    assert summary["jackknife_status"].item() == "incomplete"
+    assert summary["mutational_variance_se"].item() is None
     table = pl.read_csv("mutvar.loco.tsv", separator="\t")
     failed = table.filter(pl.col("status") == "failed")
     assert set(failed["chromosome"]) == ({1, 2, 22} if all_failed else {1})
@@ -244,3 +248,103 @@ def test_analysis_rejects_aliased_summary(tmp_path, monkeypatch):
     source.write_text("original")
     assert cli.run_cli(["analyze", str(source), "--mutation-rate", ".1"]) == 2
     assert source.read_text() == "original"
+
+
+def test_quadratic_loco_propagates_curves_and_moments(observations):
+    result = run_analysis_pipeline(
+        observations,
+        loco_approx=True,
+        mutation_rate=0.1,
+        phenotypic_variance=2.0,
+        chr_col="chrom",
+        config=InferenceConfig(num_clusters=5, constrain_spike=True),
+        num_breaks=5,
+        methods=["varying_spectrum", "growth_smooth"],
+    )
+    assert result.loco is not None and result.loco_predictions is not None
+    assert result.metadata["loco_method"] == "quadratic"
+    assert result.loco_predictions.height == 3 * result.predictions.height
+    for summary in result.summary.iter_rows(named=True):
+        method = pl.col("method") == summary["method"]
+        rows = result.loco.filter(method).sort("chromosome")
+        vm = rows["mutational_variance"].to_numpy()
+        se = np.sqrt(2) * vm.std()
+        assert se > 0
+        assert summary["mutational_variance_se"] == pytest.approx(se)
+        assert summary["mutational_heritability_se"] == pytest.approx(se / 2)
+        curves = result.loco_predictions.filter(method)
+        zero = (
+            curves.filter(pl.col("maf") == 0)
+            .group_by("chromosome")
+            .agg(vm=(0.2 * pl.col("var0") * pl.col("predicted")).sum())
+            .sort("chromosome")
+        )
+        np.testing.assert_allclose(zero["vm"], vm)
+        grid = result.predictions.filter(method)
+        assert grid.filter(pl.col("maf") == 1e-8)["extrapolated"].all()
+        assert grid.drop_nulls("observed")["observed_se"].null_count() == 0
+        assert grid["predicted_se"].null_count() == 0
+        assert (grid["lower_95"] <= grid["predicted"]).all()
+        assert (grid["upper_95"] >= grid["predicted"]).all()
+        components = result.components.filter(method)
+        np.testing.assert_allclose(
+            components["mutation_proportion_se"], grid.filter(pl.col("maf") == 0)["predicted_se"]
+        )
+
+
+def test_exact_loco_keeps_missing_observations_separate_from_predictions(observations):
+    # Only chromosome 1 supplies the lowest threshold. Its deletion shifts
+    # the exact grid, but the curve can still be evaluated at the old MAF.
+    af = "effect_allele_frequency"
+    data = pl.read_csv(observations, separator="\t", schema_overrides={"chrom": pl.String})
+    data.with_columns(
+        pl.when((pl.col("chrom") == "1") & (pl.col(af) == 0.001)).then(0.0005).otherwise(pl.col(af)).alias(af)
+    ).write_csv(observations, separator="\t")
+    result = run_analysis_pipeline(
+        observations,
+        loco=True,
+        mutation_rate=0.1,
+        chr_col="chrom",
+        config=InferenceConfig(num_clusters=5),
+        num_breaks=5,
+    )
+    assert result.loco_predictions is not None
+    first = result.predictions.filter(pl.col("maf") == 0.0005)
+    assert first.height and first["observed"].null_count() == 0
+    assert first["observed_se"].null_count() == first.height
+    assert first["predicted_se"].null_count() == 0
+    deletion = result.loco_predictions.filter((pl.col("chromosome") == 1) & (pl.col("maf") == 0.0005))
+    assert deletion.height == first.height
+    assert deletion["observed"].null_count() == first.height
+    assert deletion["extrapolated"].all()
+    assert deletion["predicted"].sum() == pytest.approx(1.0)
+
+
+def test_partial_model_failure_preserves_other_model_bands(observations, monkeypatch):
+    from matplotlib import pyplot as plt
+    from matplotlib.container import ErrorbarContainer
+
+    from mut_var.plotting import plot_curves
+
+    original = analysis._fit_joint
+
+    def fail_first_method(df, method, *args):
+        """Only the deletion fits for the first method should fail."""
+        if method == "varying_spectrum" and not df.equals(full):
+            raise RuntimeError("curve failed")
+        return original(df, method, *args)
+
+    options: dict[str, Any] = dict(
+        mutation_rate=0.1, chr_col="chrom", config=InferenceConfig(num_clusters=5), num_breaks=5
+    )
+    full = run_analysis_pipeline(observations, **options).inference
+    monkeypatch.setattr(analysis, "_fit_joint", fail_first_method)
+    result = run_analysis_pipeline(
+        observations, loco_approx=True, methods=["varying_spectrum", "growth_smooth"], **options
+    )
+    assert result.summary["mutational_variance_se"].is_null().to_list() == [True, False]
+    fig = plot_curves(result.predictions)
+    try:
+        assert any(isinstance(c, ErrorbarContainer) for c in fig.axes[0].containers)
+    finally:
+        plt.close(fig)

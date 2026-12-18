@@ -9,6 +9,10 @@ result = run_analysis_pipeline("sumstats.tsv", mutation_rate=0.1, chr_col="CHR",
 print(result.summary)
 ```
 
+Use `loco_approx=True` in place of `loco=True` for experimental quadratic deletions.
+Both return deletion estimates in `result.loco`, curves in `result.loco_predictions`
+and jackknife SEs in the summary, component and prediction tables.
+
 The example rate is illustrative. This pipeline returns tables in memory.
 The single-method `run_curve_pipeline` retains its Python default of `sigmoid`.
 Pass `method="varying_spectrum"` to match the CLI.

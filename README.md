@@ -63,7 +63,9 @@ These commands save inference, fitted parameters, predictions, per-model summari
 component contributions and metadata. Use `-o -` for the primary TSV on stdout.
 Add `--loco` to `analyze` with `--chr-col CHR` or `--chr-from-var-id locus`
 to omit each retained autosome and refit weights and curves on the variance
-grid selected by the full fit. See the [CLI reference](docs/cli.md)
+grid selected by the full fit. Use `--loco-approx` for experimental one-step
+quadratic deletions. Both modes report variant-count-weighted jackknife
+standard errors and save deletion curves. See the [CLI reference](docs/cli.md)
 for filtering, file names, warnings and interpretation.
 
 ## Validation Contract
